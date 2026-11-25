@@ -75,6 +75,19 @@ class Agents(Panel):
         os.replace(tmp, self.DEFAULT)
         self.refresh()
 
+    @classmethod
+    def margin(cls, percent, reset):
+        """The bar's text for this agent, such as "+12hrs": how many hours the
+        quota outlasts (+) or falls short of (-) the reset at the average rate
+        so far. None where the bar shows nothing. Same rule as the agents
+        block in src/blocks/agents.rs."""
+        now = time.time()
+        elapsed = now - (reset - cls.WEEK)
+        if not 0 < percent <= 100 or reset <= now or elapsed < 86400:
+            return None
+        hours = round((elapsed * 100 / percent - cls.WEEK) / 3600)
+        return f"{hours:+}hrs" if hours else "0hrs"
+
     @staticmethod
     def bar(name, frac, color):
         """A thin bar with a short label, so the tokens and time bars line up."""
@@ -112,6 +125,8 @@ class Agents(Panel):
                     over = True
                     out = start + self.WEEK * week * 100 / percent
                     pace = time.strftime("at this rate: out %a %-I:%M %p", time.localtime(out))
+                if (margin := self.margin(percent, reset)) is not None:
+                    pace = margin + " · " + pace
                 when = (pace + " · " + time.strftime("resets %a %-I:%M %p", time.localtime(reset))
                         + " · in " + (f"{d}d {h}h" if d else f"{h}h {m}m"))
             frac = percent / 100
