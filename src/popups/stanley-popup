@@ -146,7 +146,7 @@ class App(Gtk.Application):
 
         inner = self.popup(self).widget()
         inner.set_size_request(360, -1)
-        card = Tab(inner)
+        card = Tab(inner, resized=lambda: place(reveal, card))
         # Slide down out of the bar rather than appearing in place.
         reveal = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN,
                               transition_duration=160, valign=Gtk.Align.START)

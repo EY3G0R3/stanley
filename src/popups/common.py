@@ -382,11 +382,21 @@ class Tab(Gtk.Box):
     FLARE = 10
     RADIUS = 12
 
-    def __init__(self, child):
+    def __init__(self, child, resized=None):
         super().__init__()
         child.set_margin_start(self.FLARE)
         child.set_margin_end(self.FLARE)
         self.append(child)
+        self.resized, self.width = resized, None
+
+    def do_size_allocate(self, w, h, baseline):
+        Gtk.Box.do_size_allocate(self, w, h, baseline)
+        # A popup that grows after it opens (disk, agents) would run off the
+        # screen edge, so call back to place it again. Not during allocation:
+        # moving the card from here would need another layout pass.
+        if self.resized and w != self.width:
+            self.width = w
+            GLib.idle_add(lambda: (self.resized(), False)[1])
 
     def outline(self, cr, w, h):
         f, r = self.FLARE, self.RADIUS
