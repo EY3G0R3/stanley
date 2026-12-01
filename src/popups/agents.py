@@ -20,6 +20,7 @@ class Agents(Panel):
                            "omarchy/defaults/agent")
 
     WEEK = 7 * 86400
+    MIN_FORECAST_SECONDS = 15 * 60
 
     COMMON = (
         "From the user, via the stanley Agents popup: where did my {name} tokens go? "
@@ -76,14 +77,13 @@ class Agents(Panel):
         self.refresh()
 
     @classmethod
-    def margin(cls, percent, reset):
+    def margin(cls, percent, reset, now):
         """The bar's text for this agent, such as "+12hrs": how many hours the
         quota outlasts (+) or falls short of (-) the reset at the average rate
         so far. None where the bar shows nothing. Same rule as the agents
         block in src/blocks/agents.rs."""
-        now = time.time()
         elapsed = now - (reset - cls.WEEK)
-        if not 0 < percent <= 100 or reset <= now or elapsed < 86400:
+        if not 0 < percent <= 100 or reset <= now or elapsed < cls.MIN_FORECAST_SECONDS:
             return None
         hours = round((elapsed * 100 / percent - cls.WEEK) / 3600)
         return f"{hours:+}hrs" if hours else "0hrs"
@@ -102,30 +102,33 @@ class Agents(Panel):
         clear(self.body)
         self.sub.set_text("Weekly usage")
         chosen = self.default()
+        now = time.time()
         # The default first; sorted() keeps the rest in their usual order.
         for agent, name in sorted(self.AGENTS, key=lambda a: a[0] != chosen):
             try:
                 percent, reset = (int(x) for x in open(os.path.join(self.DIR, agent)).read().split())
             except (OSError, ValueError):
                 continue
-            left = reset - time.time()
+            left = reset - now
             over = False
             if left <= 0:
                 percent, week, when = 0, 0, "reset, waiting for new numbers"
             else:
                 week = min(1, max(0, 1 - left / self.WEEK))
                 d, h, m = int(left // 86400), int(left % 86400 // 3600), int(left % 3600 // 60)
-                # Linear forecast at the current rate, once a day has passed.
                 start = reset - self.WEEK
-                if time.time() - start < 86400:
+                elapsed = now - start
+                if percent == 0:
+                    pace = "no measurable usage yet"
+                elif elapsed < self.MIN_FORECAST_SECONDS:
                     pace = "too early to tell"
                 elif (forecast := percent / week) <= 100:
                     pace = f"at this rate: {round(forecast)}% by reset"
                 else:
                     over = True
-                    out = start + self.WEEK * week * 100 / percent
+                    out = start + elapsed * 100 / percent
                     pace = time.strftime("at this rate: out %a %-I:%M %p", time.localtime(out))
-                if (margin := self.margin(percent, reset)) is not None:
+                if (margin := self.margin(percent, reset, now)) is not None:
                     pace = margin + " · " + pace
                 when = (pace + " · " + time.strftime("resets %a %-I:%M %p", time.localtime(reset))
                         + " · in " + (f"{d}d {h}h" if d else f"{h}h {m}m"))

@@ -19,13 +19,15 @@ fn dir(var: &str, fallback: &str) -> Option<PathBuf> {
 }
 
 fn margin(data: &str, now: f64) -> Option<String> {
+    // Keep the forecast threshold in sync with src/popups/agents.py.
+    const MIN_FORECAST_SECONDS: f64 = 15.0 * 60.0;
     let mut fields = data.split_whitespace();
     let percent: f64 = fields.next()?.parse().ok()?;
     let reset: f64 = fields.next()?.parse().ok()?;
     let week = 7.0 * 86400.0;
     let elapsed = now - (reset - week);
     if fields.next().is_some() || !percent.is_finite() || !reset.is_finite()
-        || percent <= 0.0 || percent > 100.0 || reset <= now || elapsed < 86400.0 {
+        || percent <= 0.0 || percent > 100.0 || reset <= now || elapsed < MIN_FORECAST_SECONDS {
         return None;
     }
     let hours = (elapsed * 100.0 / percent - week) / 3600.0;
@@ -79,7 +81,14 @@ mod tests {
         for data in ["", "0 604800", "NaN 604800", "50 NaN", "101 604800", "50 604800 extra"] {
             assert_eq!(margin(data, 300000.0), None);
         }
-        assert_eq!(margin("50 604800", 3600.0), None);
         assert_eq!(margin("50 604800", 604800.0), None);
+    }
+
+    #[test]
+    fn forecast_starts_fifteen_minutes_into_the_week() {
+        assert_eq!(margin("1 604800", 899.0), None);
+        assert_eq!(margin("1 604800", 900.0), Some(paint(Role::Muted, "-143hrs")));
+        assert_eq!(margin("0 604800", 900.0), None);
+        assert_eq!(margin("1 1209600", 605699.0), None);
     }
 }
