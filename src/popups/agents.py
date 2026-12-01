@@ -116,22 +116,26 @@ class Agents(Panel):
             else:
                 week = min(1, max(0, 1 - left / self.WEEK))
                 d, h, m = int(left // 86400), int(left % 86400 // 3600), int(left % 3600 // 60)
-                start = reset - self.WEEK
-                elapsed = now - start
-                if percent == 0:
-                    pace = "no measurable usage yet"
-                elif elapsed < self.MIN_FORECAST_SECONDS:
-                    pace = "too early to tell"
-                elif (forecast := percent / week) <= 100:
-                    pace = f"at this rate: {round(forecast)}% by reset"
+                countdown = f"{d}d {h}h" if d else f"{h}h {m}m"
+                reset_at = time.strftime("%a %-I:%M %p", time.localtime(reset))
+                if percent >= 100:
+                    when = f"resets in {countdown} · {reset_at}"
                 else:
-                    over = True
-                    out = start + elapsed * 100 / percent
-                    pace = time.strftime("at this rate: out %a %-I:%M %p", time.localtime(out))
-                if (margin := self.margin(percent, reset, now)) is not None:
-                    pace = margin + " · " + pace
-                when = (pace + " · " + time.strftime("resets %a %-I:%M %p", time.localtime(reset))
-                        + " · in " + (f"{d}d {h}h" if d else f"{h}h {m}m"))
+                    start = reset - self.WEEK
+                    elapsed = now - start
+                    if percent == 0:
+                        pace = "no measurable usage yet"
+                    elif elapsed < self.MIN_FORECAST_SECONDS:
+                        pace = "too early to tell"
+                    elif (forecast := percent / week) <= 100:
+                        pace = f"at this rate: {round(forecast)}% by reset"
+                    else:
+                        over = True
+                        out = start + elapsed * 100 / percent
+                        pace = time.strftime("at this rate: out %a %-I:%M %p", time.localtime(out))
+                    if (margin := self.margin(percent, reset, now)) is not None:
+                        pace = margin + " · " + pace
+                    when = f"{pace} · resets {reset_at} · in {countdown}"
             frac = percent / 100
             color = C["bad"] if frac >= .9 else C["warn"] if over else C["ok"]
             box = vbox(6)
