@@ -28,20 +28,21 @@ class Agents(Panel):
         "(now at {percent}%). {data} Break it down per Dwight task (dwight task list, "
         "then dwight task usage -t ID --since ...) and per session, including "
         "sessions that belong to no task. Show the top consumers in a short ranked "
-        "table with tokens, share of the total, model, and what the work was. Then "
-        "point out what drove the cost and give concrete tips to spend less. "
-        "Read only; change nothing.")
+        "table with tokens, share of the total, model, and what the work was. "
+        "Compare with the previous window, {previous} to {since}: total tokens, and "
+        "what grew or shrank. Then name what drove the cost, ranked by measured "
+        "tokens, with the number behind each driver and roughly what fixing it would "
+        "save. Give a tip only where the data shows a real lever; if nothing stands "
+        "out, say so and skip the tips. Read only; change nothing.")
     DATA = {
         "claude": "Claude Code transcripts are ~/.claude/projects/<cwd>/<session>.jsonl; "
                   "each assistant message carries usage (input, output, cache_read and "
                   "cache_creation input tokens) and the model. Count subagent sidechains "
-                  "too, and watch for cache misses, long contexts, subagent fan-out, big "
-                  "tool outputs, and Opus where a smaller model would do.",
+                  "too.",
         "codex": "Codex rollouts are ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl; "
                  "token_count events carry cumulative total_token_usage (input, "
                  "cached_input, output, reasoning_output), so take the last one per "
-                 "session. Watch for low cache hit rates, heavy reasoning effort, long "
-                 "contexts, and review or retry loops.",
+                 "session.",
     }
 
     def __init__(self, app):
@@ -51,8 +52,10 @@ class Agents(Panel):
     def investigate(self, agent, name, percent, reset):
         """Open a tab with a fresh agent of the same kind, asked where its tokens went."""
         start = reset - self.WEEK if reset > time.time() else time.time() - self.WEEK
-        since = datetime.fromtimestamp(start).astimezone().isoformat(timespec="seconds")
-        prompt = self.COMMON.format(name=name, since=since, percent=percent, data=self.DATA[agent])
+        since, previous = (datetime.fromtimestamp(t).astimezone().isoformat(timespec="seconds")
+                           for t in (start, start - self.WEEK))
+        prompt = self.COMMON.format(name=name, since=since, previous=previous, percent=percent,
+                                    data=self.DATA[agent])
         # Without a socket, Dwight opens the tab in the main Sprinkles window
         # (unix:@dwight-main), starting it if needed. Drop any inherited kitty
         # target so the tab cannot land elsewhere.
