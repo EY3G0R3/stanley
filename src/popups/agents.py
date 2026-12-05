@@ -162,7 +162,7 @@ class Agents(Panel):
             self.body.append(box)
         if self.body.get_first_child() is None:
             self.body.append(label("No quota yet: is agent-quota.timer running?", "sub"))
-        # The files can be up to five minutes old; fetch once on open.
+        # The files can be up to thirty minutes old; fetch once on open.
         if not self.fetched:
             self.fetched = True
             run_async(["agent-quota"], lambda *_: self.refresh())
