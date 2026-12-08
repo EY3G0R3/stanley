@@ -115,6 +115,7 @@ read, so a volume change shows at once. Buttons count as in X11: 1 left,
 | top | the btop scratchpad (`wtype` Super+Escape) | right: `cpu` popup |
 | keyboard | next layout (`dwlc nextkblayout`) | |
 | record | stop a recording if one runs, else the `record` popup | |
+| awake | hold or drop a logind lid-switch inhibitor (`systemd-inhibit`) | |
 | clock, date | calendar (`yad`) | |
 | hostname | none | |
 | script | none (use `click:`) | |

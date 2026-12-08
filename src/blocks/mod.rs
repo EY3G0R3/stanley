@@ -3,6 +3,7 @@
 
 mod agents;
 mod audio;
+mod awake;
 mod battery;
 mod clock;
 mod cpu;
@@ -74,6 +75,7 @@ pub mod icon {
     pub const CLAUDE: &str = "\u{f06c4}"; // an asterisk, like Claude's starburst
     pub const CODEX: &str = "\u{f02d9}"; // a hexagon outline, like OpenAI's knot
     pub const FIXER: &str = "\u{f04c6}"; // spellcheck: fix-my-messages
+    pub const COFFEE: &str = "\u{f0176}"; // a cup: kept awake
     pub const RECORD: &str = "\u{f0ec2}"; // as on the Omarchy bar
     pub const WIFI: &str = "\u{f1eb}";
     pub const PLUG: &str = "\u{f1e6}";
@@ -106,7 +108,7 @@ impl Block for Fixed {
 
 /// The widgets a bar file can name, for error messages.
 pub const NAMES: &[&str] = &[
-    "top", "cpu", "memory", "disk", "tmp", "audio", "mic", "keyboard", "record", "agents", "messages",
+    "top", "cpu", "memory", "disk", "tmp", "audio", "mic", "keyboard", "record", "awake", "agents", "messages",
     "messenger", "bluetooth", "wifi", "battery", "kvm", "clock", "date", "hostname", "script",
 ];
 
@@ -132,6 +134,7 @@ impl Factory {
             "mic" => Box::new(audio::Mic::new(self.pulse())),
             "keyboard" => Box::new(keyboard::Keyboard),
             "record" => Box::new(recording::Recording),
+            "awake" => Box::new(awake::Awake),
             "messages" => Box::new(fixer::Fixer),
             "messenger" => Box::new(messenger::Messenger::new()),
             "battery" => Box::new(battery::Battery),
