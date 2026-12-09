@@ -1,0 +1,24 @@
+#!/bin/sh
+# Let the disk popup list and size snapper's root snapshots. Run once with sudo.
+#
+# snapper hides its snapshots from users not in ALLOW_USERS; SYNC_ACL lets
+# them read /.snapshots too. Snapshot sizes come from btrfs quotas, which are
+# off by default. Full quotas, not simple ones: simple quotas credit shared
+# data to the source subvolume, so a snapshot would show about 0.
+#
+# Cost: one rescan of the filesystem now, then a little CPU on writes and
+# more on snapshot deletes. To undo:
+#   sudo btrfs quota disable /
+#   sudo snapper -c root set-config ALLOW_USERS= SYNC_ACL=no
+set -eu
+
+if [ "$(id -u)" -ne 0 ] || [ -z "${SUDO_USER:-}" ]; then
+	echo "Run as: sudo $0" >&2
+	exit 1
+fi
+
+snapper -c root set-config "ALLOW_USERS=$SUDO_USER" SYNC_ACL=yes
+btrfs quota enable /
+echo "Scanning the filesystem for quotas; this can take a few minutes..."
+btrfs quota rescan -w /
+echo "Done. Reopen the disk popup."

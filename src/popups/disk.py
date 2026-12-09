@@ -28,9 +28,13 @@ ENGINES = (
     ("Podman", "podman", "podman system prune"),
 )
 SNAPPER_TIP = "snapper list; snapper delete NUMBER (needs sudo)"
-SNAPPER_DENIED = ("snapper does not let you read its snapshots. To show them here, set "
-                  "ALLOW_USERS=\"$USER\" in /etc/snapper/configs/root (needs sudo). "
-                  "Their size also needs btrfs quotas.")
+# scripts/allow-snapshot-sizes in this checkout; popups run from it through symlinks.
+ALLOW_SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))),
+                            "scripts", "allow-snapshot-sizes").replace(HOME, "~", 1)
+SNAPPER_DENIED = ("snapper does not let you read its snapshots. To show them and their size here, "
+                  f"run once: sudo {ALLOW_SCRIPT}\n"
+                  "It sets ALLOW_USERS in /etc/snapper/configs/root and turns on btrfs quotas.")
+SNAPPER_NO_SIZE = f"\nSize needs btrfs quotas: sudo {ALLOW_SCRIPT}"
 
 
 def parse_size(text):
@@ -138,8 +142,7 @@ class Disk(Gauge):
             self.suspects["Snapshots"] = (None, "no access", SNAPPER_DENIED)
         elif count:
             note = f"{count} snapshot{'s' if count != 1 else ''}" + ("" if used is not None else ", size unknown")
-            self.suspects["Snapshots"] = (used, note, SNAPPER_TIP + ("" if used is not None else
-                                          "\nSize needs btrfs quotas (btrfs quota enable /)."))
+            self.suspects["Snapshots"] = (used, note, SNAPPER_TIP + ("" if used is not None else SNAPPER_NO_SIZE))
 
     def du_loaded(self, _ok, out):
         sizes = parse_du(out)

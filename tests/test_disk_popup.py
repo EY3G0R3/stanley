@@ -1,6 +1,7 @@
 """Disk popup fixtures: no display and no live commands."""
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 import types
@@ -98,6 +99,9 @@ class PopupTests(unittest.TestCase):
         # Largest first, the empty pacman cache dropped, the unsized row last.
         self.assertEqual(names, ["Docker", "~/.cache", "Snapshots"])
         self.assertEqual(view.suspects["Snapshots"][1], "no access")
+        # The tooltip names the setup script, and the script exists.
+        self.assertIn("sudo " + disk.ALLOW_SCRIPT, view.suspects["Snapshots"][2])
+        self.assertTrue(os.access(os.path.expanduser(disk.ALLOW_SCRIPT), os.X_OK))
         self.assertIn("Docker: 16730001500B, 9656000500B unused", view.summary())
         launched = []
         with patch.object(disk, "launch", side_effect=launched.append), \
