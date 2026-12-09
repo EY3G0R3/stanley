@@ -1,27 +1,176 @@
-"""Filesystems and how full they are."""
+"""Filesystems, how full they are, and the usual things that fill them."""
 
+import json
 import os
+import re
+import shutil
 import time
 
-
-from common import clear, first_available, hbox, human, label, vbox
+from common import button, clear, hbox, human, label, launch, row, run_async, vbox
 from gauge import Gauge, severity
+
+HOME = os.path.expanduser("~")
+
+# Folders that tend to grow, sized with one du when the popup opens. A full
+# du of the home folder takes tens of seconds; these take about one.
+FOLDERS = (
+    ("Pacman package cache", ("/var/cache/pacman/pkg",), "paccache -rk1 (needs sudo)"),
+    ("~/.cache", (HOME + "/.cache",), "Per-app caches; yay keeps AUR builds in ~/.cache/yay"),
+    ("Cargo and rustup", (HOME + "/.cargo", HOME + "/.rustup"),
+     "cargo cache --autoclean; rustup toolchain list, then remove old ones"),
+    ("~/.npm", (HOME + "/.npm",), "npm cache clean --force"),
+    ("Trash", (HOME + "/.local/share/Trash",), "Empty the trash"),
+    ("System journal", ("/var/log/journal",), "journalctl --vacuum-size=200M (needs sudo)"),
+    ("Core dumps", ("/var/lib/systemd/coredump",), "coredumpctl list; rm the old ones (needs sudo)"),
+)
+ENGINES = (
+    ("Docker", "docker", "docker system prune; add --volumes to drop unused volumes too"),
+    ("Podman", "podman", "podman system prune"),
+)
+SNAPPER_TIP = "snapper list; snapper delete NUMBER (needs sudo)"
+SNAPPER_DENIED = ("snapper does not let you read its snapshots. To show them here, set "
+                  "ALLOW_USERS=\"$USER\" in /etc/snapper/configs/root (needs sudo). "
+                  "Their size also needs btrfs quotas.")
+
+
+def parse_size(text):
+    """Bytes from a size as docker and podman print it, such as 9.656GB or 0B.
+    Their units are powers of 1000."""
+    m = re.match(r"\s*([\d.]+)\s*([kKMGTP]?)B", text or "")
+    if not m:
+        return 0
+    return int(float(m.group(1)) * 1000 ** ("", "k", "m", "g", "t", "p").index(m.group(2).lower()))
+
+
+def parse_engine(out):
+    """(size, reclaimable) bytes from `system df --format '{{json .}}'`."""
+    size = free = 0
+    for line in out.splitlines():
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        size += parse_size(entry.get("Size"))
+        free += parse_size(entry.get("Reclaimable"))
+    return size, free
+
+
+def parse_du(out):
+    """{path: bytes} from du -sb. du also prints errors, which are skipped."""
+    sizes = {}
+    for line in out.splitlines():
+        size, _, path = line.partition("\t")
+        if size.isdigit() and path:
+            sizes[path] = int(size)
+    return sizes
+
+
+def parse_snapper(out):
+    """(snapshots, bytes or None) from `snapper --jsonout list -a`. Snapshot 0
+    is the live filesystem. Used space shows only with btrfs quotas on."""
+    data = json.loads(out)
+    snaps = [s for config in data.values() for s in config if s.get("number")]
+    used = [s["used-space"] for s in snaps if isinstance(s.get("used-space"), int)]
+    return len(snaps), (sum(used) if used else None)
 
 
 class Disk(Gauge):
     icon, title = "\uf1c0", "Disk"
     SKIP = ("loop", "ram", "zram", "dm-", "sr")
 
+    INVESTIGATE = ("From the user, via the stanley disk popup: {state}"
+                   "Find out what fills the disk and suggest what to clean up. {suspects}"
+                   "Measure with targeted du runs (`du -xhd1 PATH | sort -h`), not a full "
+                   "scan of the home folder: it is large and slow. Check Docker, snapshots, "
+                   "package and build caches, build output (target/, node_modules, .venv) and stale worktrees under "
+                   "~/src and ~/work, large files in ~/Downloads, and Docker's reclaimable "
+                   "images, volumes and build cache. Snapper snapshots and /var need root: "
+                   "give me the commands to run with sudo instead of running them. For each "
+                   "suggestion give the path, size, what made it, and whether it is safe to "
+                   "delete. Delete nothing; end with a ranked list and the exact commands.")
+
     def __init__(self, app):
         super().__init__(app)
         self.prev = None
+        # {name: (bytes or None, note, tooltip)}; a name absent is still measuring.
+        self.suspects = {}
+        self.pending = set()
+        self.scanned = False
 
     def build_foot(self):
         self.foot_button("Disks…", ["gnome-disks"])
         self.spacer()
-        self.foot_button("What uses space…", first_available(
-            ["dwm-sensible-terminal", "-e", "dua", "interactive", os.path.expanduser("~")],
-            ["dwm-sensible-terminal", "-e", "ncdu", os.path.expanduser("~")]))
+        investigate = button("Investigate", self.investigate)
+        investigate.set_tooltip_text("Start an agent that finds what fills the disk and suggests what to delete")
+        self.foot.append(investigate)
+
+    def scan(self):
+        """Size the usual suspects once per open; rows fill in as they finish."""
+        self.scanned = True
+        for name, cmd, tip in ENGINES:
+            if shutil.which(cmd):
+                self.pending.add(name)
+                run_async([cmd, "system", "df", "--format", "{{json .}}"],
+                          lambda ok, out, n=name, t=tip: self.engine_loaded(n, t, ok, out))
+        if shutil.which("snapper"):
+            self.pending.add("Snapshots")
+            run_async(["snapper", "--jsonout", "list", "-a"], self.snapper_loaded)
+        paths = [p for _n, ps, _t in FOLDERS for p in ps if os.path.isdir(p)]
+        if paths:
+            self.pending.update(n for n, ps, _t in FOLDERS if any(p in paths for p in ps))
+            run_async(["du", "-sxb", "--"] + paths, self.du_loaded)
+
+    def engine_loaded(self, name, tip, ok, out):
+        self.pending.discard(name)
+        if not ok:
+            self.suspects[name] = (None, "unavailable", out.strip().splitlines()[-1][:120] if out.strip() else tip)
+            return
+        size, free = parse_engine(out)
+        self.suspects[name] = (size, f"{human(free)} unused" if free else "", tip)
+
+    def snapper_loaded(self, ok, out):
+        self.pending.discard("Snapshots")
+        try:
+            count, used = parse_snapper(out) if ok else (None, None)
+        except (ValueError, AttributeError, TypeError):
+            count, used = None, None
+        if count is None:
+            self.suspects["Snapshots"] = (None, "no access", SNAPPER_DENIED)
+        elif count:
+            note = f"{count} snapshot{'s' if count != 1 else ''}" + ("" if used is not None else ", size unknown")
+            self.suspects["Snapshots"] = (used, note, SNAPPER_TIP + ("" if used is not None else
+                                          "\nSize needs btrfs quotas (btrfs quota enable /)."))
+
+    def du_loaded(self, _ok, out):
+        sizes = parse_du(out)
+        for name, paths, tip in FOLDERS:
+            if name in self.pending:
+                self.pending.discard(name)
+                self.suspects[name] = (sum(sizes.get(p, 0) for p in paths), "", tip)
+
+    def summary(self):
+        """The measured suspects as one sentence for the agent's prompt."""
+        parts = []
+        for name, (size, note, _tip) in self.ranked():
+            text = human(size) if size is not None else ""
+            text = ", ".join(x for x in (text, note) if x)
+            parts.append(f"{name}: {text}" if text else name)
+        return f"The popup measured: {'; '.join(parts)}. " if parts else ""
+
+    def ranked(self):
+        """Suspects largest first; those without a size last; empty ones dropped."""
+        items = [(n, v) for n, v in self.suspects.items() if v[0] or v[1]]
+        return sorted(items, key=lambda kv: (kv[1][0] is None, -(kv[1][0] or 0), kv[0]))
+
+    def investigate(self):
+        fss = self.filesystems()
+        state = f"{fss[0][0]} has {human(fss[0][3])} free of {human(fss[0][1])}. " if fss else ""
+        prompt = self.INVESTIGATE.format(state=state, suspects=self.summary())
+        # As the /tmp and Agents popups do: the tab opens in the main Sprinkles window.
+        launch(["env", "-u", "KITTY_LISTEN_ON", "-u", "KITTY_WINDOW_ID",
+                "dwight", "project", "open", HOME, "--new",
+                "--agent", "claude", "--prompt", prompt])
+        self.app.quit()
 
     @staticmethod
     def filesystems():
@@ -64,6 +213,8 @@ class Disk(Gauge):
         return [(s - p) * 512 / dt for s, p in zip(sectors, prev[0])]
 
     def refresh(self):
+        if not self.scanned:
+            self.scan()
         rates = self.io()
         clear(self.body)
         fss = self.filesystems()
@@ -82,3 +233,14 @@ class Disk(Gauge):
                                 label(f"{human(free)} free of {human(size)}", "meta"), spacing=8))
                 box.append(self.bar(used / size, severity(used / size)))
             self.body.append(box)
+
+        self.body.append(label("USUAL SUSPECTS", "sect"))
+        box = vbox(2)
+        for name, (size, note, tip) in self.ranked():
+            meta = " · ".join(x for x in (note, human(size) if size is not None else "") if x)
+            line = row(None, name, meta)
+            line.set_tooltip_text(tip)
+            box.append(line)
+        if self.pending:
+            box.append(row(None, ", ".join(sorted(self.pending)), "measuring…"))
+        self.body.append(box)
