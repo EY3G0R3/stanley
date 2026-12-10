@@ -244,6 +244,6 @@ class Disk(Gauge):
             line = row(None, name, meta)
             line.set_tooltip_text(tip)
             box.append(line)
-        if self.pending:
-            box.append(row(None, ", ".join(sorted(self.pending)), "measuring…"))
+        for name in sorted(self.pending):
+            box.append(row(None, name, "measuring…"))
         self.body.append(box)

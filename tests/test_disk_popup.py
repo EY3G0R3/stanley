@@ -112,6 +112,16 @@ class PopupTests(unittest.TestCase):
         self.assertIn("~/.cache: 300B", prompt)
         self.assertIn("Delete nothing", prompt)
 
+    def test_each_pending_suspect_gets_its_own_row(self):
+        view = self.open({"snapper": lambda _: (True, SNAPPER), "du": lambda _: (True, "")})
+        view.pending = {"Snapshots", "Core dumps"}
+        with patch.object(disk.Disk, "filesystems", return_value=[("/", 1000, 900, 100)]), \
+                patch.object(disk.Disk, "io", return_value=None), \
+                patch.object(disk.Disk, "headline", create=True), patch.object(disk.Disk, "bar", create=True):
+            view.refresh()
+        rows = [[w.text for w in r.children] for r in view.body.children[-1].children if isinstance(r, Widget)]
+        self.assertEqual(rows[-2:], [["Core dumps", "measuring…"], ["Snapshots", "measuring…"]])
+
     def test_engine_failure_reads_unavailable(self):
         view = self.open({"docker": lambda _: (False, "permission denied while trying to connect"),
                           "du": lambda _: (True, "")})
