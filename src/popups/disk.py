@@ -35,6 +35,10 @@ SNAPPER_DENIED = ("snapper does not let you read its snapshots. To show them and
                   f"run once: sudo {ALLOW_SCRIPT}\n"
                   "It sets ALLOW_USERS in /etc/snapper/configs/root and turns on btrfs quotas.")
 SNAPPER_NO_SIZE = f"\nSize needs btrfs quotas: sudo {ALLOW_SCRIPT}"
+# snapper asks snapperd over D-Bus; a stuck snapperd would leave the row measuring forever.
+SNAPPER_TIMEOUT = 10
+SNAPPER_STUCK = (f"snapper list did not answer in {SNAPPER_TIMEOUT} s; snapperd may be stuck. "
+                 "Restart it: sudo systemctl restart snapperd")
 
 
 def parse_size(text):
@@ -118,7 +122,7 @@ class Disk(Gauge):
                           lambda ok, out, n=name, t=tip: self.engine_loaded(n, t, ok, out))
         if shutil.which("snapper"):
             self.pending.add("Snapshots")
-            run_async(["snapper", "--jsonout", "list", "-a"], self.snapper_loaded)
+            run_async(["timeout", str(SNAPPER_TIMEOUT), "snapper", "--jsonout", "list", "-a"], self.snapper_loaded)
         paths = [p for _n, ps, _t in FOLDERS for p in ps if os.path.isdir(p)]
         if paths:
             self.pending.update(n for n, ps, _t in FOLDERS if any(p in paths for p in ps))
@@ -130,10 +134,14 @@ class Disk(Gauge):
             self.suspects[name] = (None, "unavailable", out.strip().splitlines()[-1][:120] if out.strip() else tip)
             return
         size, free = parse_engine(out)
-        self.suspects[name] = (size, f"{human(free)} unused" if free else "", tip)
+        self.suspects[name] = (size, f"{human(free)} reclaimable of {human(size)}" if free else "", tip)
 
     def snapper_loaded(self, ok, out):
         self.pending.discard("Snapshots")
+        if not ok and not out.strip():
+            # timeout killed snapper before it printed anything.
+            self.suspects["Snapshots"] = (None, "timed out", SNAPPER_STUCK)
+            return
         try:
             count, used = parse_snapper(out) if ok else (None, None)
         except (ValueError, AttributeError, TypeError):
@@ -155,10 +163,14 @@ class Disk(Gauge):
         """The measured suspects as one sentence for the agent's prompt."""
         parts = []
         for name, (size, note, _tip) in self.ranked():
-            text = human(size) if size is not None else ""
-            text = ", ".join(x for x in (text, note) if x)
+            text = ", ".join(x for x in (self.size_text(size, note), note) if x)
             parts.append(f"{name}: {text}" if text else name)
         return f"The popup measured: {'; '.join(parts)}. " if parts else ""
+
+    @staticmethod
+    def size_text(size, note):
+        """The size to show beside the note, unless the note already says it."""
+        return human(size) if size is not None and human(size) not in note else ""
 
     def ranked(self):
         """Suspects largest first; those without a size last; empty ones dropped."""
@@ -240,7 +252,7 @@ class Disk(Gauge):
         self.body.append(label("USUAL SUSPECTS", "sect"))
         box = vbox(2)
         for name, (size, note, tip) in self.ranked():
-            meta = " · ".join(x for x in (note, human(size) if size is not None else "") if x)
+            meta = " · ".join(x for x in (note, self.size_text(size, note)) if x)
             line = row(None, name, meta)
             line.set_tooltip_text(tip)
             box.append(line)

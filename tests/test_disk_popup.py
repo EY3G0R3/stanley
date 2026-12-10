@@ -84,7 +84,9 @@ class PopupTests(unittest.TestCase):
         """Run the scan with each command answered from results by program name."""
         view = disk.Disk(types.SimpleNamespace(quit=lambda: None))
         cache, pkg = disk.HOME + "/.cache", "/var/cache/pacman/pkg"
-        with patch.object(disk, "run_async", side_effect=lambda cmd, cb: cb(*results[cmd[0]](cmd))), \
+        # A command run under `timeout N` is answered by the program it wraps.
+        prog = lambda cmd: cmd[2] if cmd[0] == "timeout" else cmd[0]
+        with patch.object(disk, "run_async", side_effect=lambda cmd, cb: cb(*results[prog(cmd)](cmd))), \
                 patch.object(disk.shutil, "which", side_effect=lambda c: c in results), \
                 patch.object(disk.os.path, "isdir", side_effect=lambda p: p in (cache, pkg)):
             view.scan()
@@ -102,7 +104,8 @@ class PopupTests(unittest.TestCase):
         # The tooltip names the setup script, and the script exists.
         self.assertIn("sudo " + disk.ALLOW_SCRIPT, view.suspects["Snapshots"][2])
         self.assertTrue(os.access(os.path.expanduser(disk.ALLOW_SCRIPT), os.X_OK))
-        self.assertIn("Docker: 16730001500B, 9656000500B unused", view.summary())
+        self.assertIn("Docker: 9656000500B reclaimable of 16730001500B;", view.summary())
+        self.assertEqual(view.size_text(16730001500, view.suspects["Docker"][1]), "")
         launched = []
         with patch.object(disk, "launch", side_effect=launched.append), \
                 patch.object(disk.Disk, "filesystems", return_value=[("/", 1000, 900, 100)]):
@@ -121,6 +124,13 @@ class PopupTests(unittest.TestCase):
             view.refresh()
         rows = [[w.text for w in r.children] for r in view.body.children[-1].children if isinstance(r, Widget)]
         self.assertEqual(rows[-2:], [["Core dumps", "measuring…"], ["Snapshots", "measuring…"]])
+
+    def test_snapper_runs_under_a_time_limit(self):
+        argvs = []
+        view = self.open({"snapper": lambda cmd: (argvs.append(cmd), (False, ""))[1], "du": lambda _: (True, "")})
+        self.assertEqual(argvs, [["timeout", "10", "snapper", "--jsonout", "list", "-a"]])
+        self.assertEqual(view.suspects["Snapshots"][:2], (None, "timed out"))
+        self.assertIn("systemctl restart snapperd", view.suspects["Snapshots"][2])
 
     def test_engine_failure_reads_unavailable(self):
         view = self.open({"docker": lambda _: (False, "permission denied while trying to connect"),
