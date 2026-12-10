@@ -6,7 +6,7 @@ import re
 import shutil
 import time
 
-from common import button, clear, hbox, human, label, launch, row, run_async, vbox
+from common import button, clear, confirm, hbox, human, label, launch, row, run_async, vbox
 from gauge import Gauge, severity
 
 HOME = os.path.expanduser("~")
@@ -28,9 +28,13 @@ ENGINES = (
     ("Podman", "podman", "podman system prune"),
 )
 SNAPPER_TIP = "snapper list; snapper delete NUMBER (needs sudo)"
-# scripts/allow-snapshot-sizes in this checkout; popups run from it through symlinks.
-ALLOW_SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))),
-                            "scripts", "allow-snapshot-sizes").replace(HOME, "~", 1)
+# scripts/ in this checkout; popups run from it through symlinks.
+SCRIPTS = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))), "scripts")
+ALLOW_SCRIPT = os.path.join(SCRIPTS, "allow-snapshot-sizes").replace(HOME, "~", 1)
+CLEAN_SCRIPT = os.path.join(SCRIPTS, "clean-disk")
+CLEAN_TIP = ("Open a terminal that cleans the safe suspects: Docker build cache and dangling images, "
+             "npm and cargo download caches, the trash, and with sudo old pacman packages and the "
+             "journal beyond 200M. Everything is downloaded again when needed.")
 SNAPPER_DENIED = ("snapper does not let you read its snapshots. To show them and their size here, "
                   f"run once: sudo {ALLOW_SCRIPT}\n"
                   "It sets ALLOW_USERS in /etc/snapper/configs/root and turns on btrfs quotas.")
@@ -108,6 +112,10 @@ class Disk(Gauge):
     def build_foot(self):
         self.foot_button("Disks…", ["gnome-disks"])
         self.spacer()
+        clean = button("\U000f00e2 Clean", lambda: None)
+        clean.set_tooltip_text(CLEAN_TIP)
+        confirm(clean, self.clean)
+        self.foot.append(clean)
         investigate = button("Investigate", self.investigate)
         investigate.set_tooltip_text("Start an agent that finds what fills the disk and suggests what to delete")
         self.foot.append(investigate)
@@ -176,6 +184,10 @@ class Disk(Gauge):
         """Suspects largest first; those without a size last; empty ones dropped."""
         items = [(n, v) for n, v in self.suspects.items() if v[0] or v[1]]
         return sorted(items, key=lambda kv: (kv[1][0] is None, -(kv[1][0] or 0), kv[0]))
+
+    def clean(self):
+        launch(["dwm-sensible-terminal", "-e", CLEAN_SCRIPT])
+        self.app.quit()
 
     def investigate(self):
         fss = self.filesystems()

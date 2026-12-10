@@ -3,7 +3,9 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
 import types
 import unittest
 from unittest.mock import patch
@@ -42,6 +44,7 @@ def box(*children, **_):
 
 fake_common = types.SimpleNamespace(
     button=lambda text, cb, *_: Widget(text, cb), clear=lambda b: b.children.clear(),
+    confirm=lambda btn, action, *_: setattr(btn, "callback", action),
     hbox=box, vbox=box, human=lambda n: f"{n}B", label=lambda text, *_, **__: Widget(text),
     launch=lambda *_: None, run_async=lambda *_: None,
     row=lambda _icon, name, right=None, **_: box(Widget(name), Widget(right)))
@@ -137,10 +140,43 @@ class PopupTests(unittest.TestCase):
                           "du": lambda _: (True, "")})
         self.assertEqual(view.suspects["Docker"][:2], (None, "unavailable"))
 
-    def test_foot_has_no_ncdu(self):
-        view = disk.Disk(None)
+    def test_foot_buttons(self):
+        quit_calls = []
+        view = disk.Disk(types.SimpleNamespace(quit=lambda: quit_calls.append(1)))
         view.build_foot()
-        self.assertEqual([w.text for w in view.foot.children], ["Disks…", "Investigate"])
+        self.assertEqual([w.text for w in view.foot.children], ["Disks…", "\U000f00e2 Clean", "Investigate"])
+        launched = []
+        with patch.object(disk, "launch", side_effect=launched.append):
+            view.foot.children[1].callback()
+        self.assertEqual(launched, [["dwm-sensible-terminal", "-e", disk.CLEAN_SCRIPT]])
+        self.assertEqual(quit_calls, [1])
+        self.assertTrue(os.access(disk.CLEAN_SCRIPT, os.X_OK))
+
+
+class CleanScriptTests(unittest.TestCase):
+    def test_runs_each_step_with_stub_tools(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir, home, log = Path(tmp, "bin"), Path(tmp, "home"), Path(tmp, "log")
+            bin_dir.mkdir()
+            for tool in ("docker", "podman", "npm", "gio", "paccache", "journalctl", "sudo", "df"):
+                stub = bin_dir / tool
+                body = 'shift; "$@"' if tool == "sudo" else f'echo "{tool} $*" >> "$LOG"'
+                if tool == "df":
+                    body = "echo Avail; echo 1G"
+                stub.write_text(f"#!/bin/sh\n{body}\n")
+                stub.chmod(0o755)
+            (bin_dir / "sudo").write_text('#!/bin/sh\n[ "$1" = -v ] && exit 0\n"$@"\n')
+            for d in ("registry/cache/x", "registry/src/x", "git/checkouts/x", "bin"):
+                (home / ".cargo" / d).mkdir(parents=True)
+            env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(home), "LOG": str(log)}
+            subprocess.run([disk.CLEAN_SCRIPT], env=env, stdin=subprocess.DEVNULL,
+                           capture_output=True, check=True, timeout=30)
+            self.assertEqual(log.read_text().splitlines(), [
+                "docker builder prune -f", "docker image prune -f", "podman image prune -f",
+                "npm cache clean --force", "gio trash --empty", "paccache -rk1", "paccache -ruk0",
+                "journalctl --vacuum-size=200M"])
+            self.assertEqual(sorted(p.name for p in (home / ".cargo").rglob("*")),
+                             ["bin", "git", "registry"])
 
 
 if __name__ == "__main__":

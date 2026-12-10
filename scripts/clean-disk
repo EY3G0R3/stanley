@@ -1,0 +1,62 @@
+#!/bin/sh
+# Clean the disk popup's safe suspects; its Clean button runs this in a terminal.
+#
+# Everything removed here is a cache that its tool fills again on use:
+#   Docker and Podman build cache and dangling images (not tagged images,
+#   stopped containers, or volumes), the npm cache, cargo's downloaded crates
+#   and git checkouts, the trash, old pacman packages (keeps the newest), and
+#   the system journal beyond 200M. The last two need sudo.
+# It skips a step whose tool is missing and goes on when one fails.
+
+have() { command -v "$1" >/dev/null 2>&1; }
+step() { printf '\n== %s\n' "$*"; }
+avail() { df -h --output=avail / | tail -n 1 | tr -d ' '; }
+
+before=$(avail)
+echo "Free on /: $before"
+
+if have docker; then
+	step "Docker build cache and dangling images"
+	docker builder prune -f
+	docker image prune -f
+fi
+if have podman; then
+	step "Podman dangling images"
+	podman image prune -f
+fi
+if have npm; then
+	step "npm cache"
+	npm cache clean --force
+fi
+cargo=${CARGO_HOME:-$HOME/.cargo}
+if [ -d "$cargo" ]; then
+	step "Cargo downloaded crates and git checkouts"
+	rm -rf "$cargo/registry/cache" "$cargo/registry/src" "$cargo/git/checkouts"
+fi
+if have gio; then
+	step "Trash"
+	gio trash --empty
+fi
+
+if have paccache || have journalctl; then
+	step "Root steps; sudo may ask for your password"
+	if sudo -v; then
+		if have paccache; then
+			step "Pacman package cache"
+			sudo paccache -rk1
+			sudo paccache -ruk0
+		fi
+		if have journalctl; then
+			step "System journal"
+			sudo journalctl --vacuum-size=200M
+		fi
+	else
+		echo "Skipped: no sudo."
+	fi
+fi
+
+printf '\nFree on /: %s before, %s now.\n' "$before" "$(avail)"
+if [ -t 0 ]; then
+	printf 'Press Enter to close. '
+	read -r _
+fi
