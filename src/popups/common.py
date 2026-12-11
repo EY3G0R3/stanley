@@ -73,6 +73,7 @@ button.btn:hover label { color: %(accent)s; }
 button.btn.small { font-size: 0.79em; padding: 1px 8px; border-radius: 999px; }
 button.btn.small label { color: %(muted)s; }
 button.btn.small:hover label { color: %(accent)s; }
+button.btn.small.icon { min-height: 0; min-width: 0; padding: 0 6px; }
 button.tile {
   background: %(surface)s; border: 1px solid %(line)s; border-radius: 12px;
   padding: 12px 4px 8px; box-shadow: none;
@@ -212,7 +213,8 @@ def row(icon, name, right=None, on_click=None, current=False):
 
 def button(text, on_click, css="btn"):
     b = Gtk.Button(label=text)
-    b.add_css_class(css)
+    for name in css.split():
+        b.add_css_class(name)
     b.connect("clicked", lambda *_: on_click())
     return b
 
