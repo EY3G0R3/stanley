@@ -35,7 +35,7 @@ FOLDERS = (
     ("~/.npm", (HOME + "/.npm",), "npm cache clean --force"),
     ("Trash", (HOME + "/.local/share/Trash",), "Empty the trash"),
     ("System journal", ("/var/log/journal",), "journalctl --vacuum-size=200M (needs sudo)"),
-    ("Core dumps", ("/var/lib/systemd/coredump",), "coredumpctl list; rm the old ones (needs sudo)"),
+    ("Core dumps", ("/var/lib/systemd/coredump",), "coredumpctl list shows what crashed"),
 )
 ENGINES = (
     ("Docker", "docker", "docker system prune; add --volumes to drop unused volumes too"),

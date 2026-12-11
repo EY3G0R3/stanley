@@ -229,9 +229,8 @@ class PopupTests(unittest.TestCase):
                           "Pacman package cache": [700, "", ""], "Trash": [0, "", ""],
                           "Snapshots": [600, "", ""]})
         rows, _ = self.rows(view)
-        for name in ("~/.npm", "Pacman package cache"):
+        for name in ("~/.npm", "~/.cache", "Core dumps", "Pacman package cache"):
             self.assertEqual(len(self.brooms(rows[name])), 1, name)
-        self.assertEqual(rows["~/.cache"].children, [])
         self.assertEqual(rows["Snapshots"].children, [])
         self.assertNotIn("Trash", rows)  # empty rows are dropped
 
@@ -250,12 +249,12 @@ class PopupTests(unittest.TestCase):
 
     def test_root_broom_opens_a_terminal(self):
         quit_calls, launched = [], []
-        view = self.view({"System journal": [500, "", ""]}, quit=lambda: quit_calls.append(1))
+        view = self.view({"Core dumps": [500, "", ""]}, quit=lambda: quit_calls.append(1))
         rows, _ = self.rows(view)
         with patch.object(disk, "launch", side_effect=launched.append):
-            self.brooms(rows["System journal"])[0].callback()
+            self.brooms(rows["Core dumps"])[0].callback()
         self.assertEqual(launched, [["dwm-sensible-terminal", "-e", sys.executable, disk.MEASURE,
-                                     "--clean", "journal", "System journal"]])
+                                     "--clean", "coredumps", "Core dumps"]])
         self.assertEqual(quit_calls, [1])
         self.assertTrue(os.access(measure.CLEAN_SCRIPT, os.X_OK))
 
@@ -295,7 +294,8 @@ class CleanScriptTests(unittest.TestCase):
         self.assertEqual(sorted(ran), sorted([
             "docker builder prune -f", "docker image prune -f", "podman image prune -f",
             "npm cache clean --force", "gio trash --empty", "paccache -rk1", "paccache -ruk0",
-            "journalctl --vacuum-size=200M"]))
+            "journalctl --vacuum-size=200M", "find ~/.cache -xdev -type f -atime +30 -delete",
+            "find /var/lib/systemd/coredump -xdev -type f -name core.* -delete"]))
 
     def test_no_step_prints_usage(self):
         code, ran, _ = self.run_script()

@@ -1,24 +1,28 @@
 #!/bin/sh
 # Clean one or more of the disk popup's safe suspects; its row brooms run this.
 #
-# usage: clean-disk STEP...   (docker podman npm cargo trash pacman journal)
+# usage: clean-disk STEP...   (docker podman npm cache cargo trash pacman journal coredumps)
 #
 # Everything removed here is a cache that its tool fills again on use:
 #   docker   Docker build cache and dangling images (not tagged images,
 #            stopped containers, or volumes)
 #   podman   Podman dangling images
 #   npm      the npm cache
+#   cache    files in ~/.cache nobody read in 30 days; folders stay, as
+#            some apps expect theirs
 #   cargo    cargo's downloaded crates and git checkouts
 #   trash    the trash
 #   pacman   old pacman packages, keeping the newest (needs sudo)
 #   journal  the system journal beyond 200M (needs sudo)
+#   coredumps  every core dump systemd kept (needs sudo); they are only for
+#            debugging crashes
 # It skips a step whose tool is missing and goes on when one fails.
 
 have() { command -v "$1" >/dev/null 2>&1; }
 step() { printf '\n== %s\n' "$*"; }
 
 if [ $# -eq 0 ]; then
-	echo "usage: clean-disk STEP... (docker podman npm cargo trash pacman journal)" >&2
+	echo "usage: clean-disk STEP... (docker podman npm cache cargo trash pacman journal coredumps)" >&2
 	exit 2
 fi
 
@@ -27,6 +31,10 @@ for name; do
 	docker) have docker && { step "Docker build cache and dangling images"; docker builder prune -f; docker image prune -f; } ;;
 	podman) have podman && { step "Podman dangling images"; podman image prune -f; } ;;
 	npm) have npm && { step "npm cache"; npm cache clean --force; } ;;
+	cache)
+		cache=${XDG_CACHE_HOME:-$HOME/.cache}
+		[ -d "$cache" ] && { step "Files in $cache unused for 30 days"
+			find "$cache" -xdev -type f -atime +30 -delete; } ;;
 	cargo)
 		cargo=${CARGO_HOME:-$HOME/.cargo}
 		[ -d "$cargo" ] && { step "Cargo downloaded crates and git checkouts"
@@ -36,6 +44,8 @@ for name; do
 		sudo paccache -rk1; sudo paccache -ruk0; } ;;
 	journal) have journalctl && { step "System journal; sudo may ask for your password"
 		sudo journalctl --vacuum-size=200M; } ;;
+	coredumps) [ -d /var/lib/systemd/coredump ] && { step "Core dumps; sudo may ask for your password"
+		sudo find /var/lib/systemd/coredump -xdev -type f -name 'core.*' -delete; } ;;
 	*) echo "clean-disk: unknown step $name" >&2 ;;
 	esac
 done

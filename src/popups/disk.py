@@ -18,12 +18,14 @@ STEPS = {
     "Docker": ("docker", "Remove Docker build cache and dangling images"),
     "Podman": ("podman", "Remove Podman dangling images"),
     "~/.npm": ("npm", "Clear the npm cache"),
+    "~/.cache": ("cache", "Remove files in ~/.cache unused for 30 days"),
     "Cargo and rustup": ("cargo", "Remove cargo's downloaded crates and git checkouts"),
     "Trash": ("trash", "Empty the trash"),
     "Pacman package cache": ("pacman", "Remove old pacman packages, keeping the newest (sudo, in a terminal)"),
     "System journal": ("journal", "Shrink the system journal to 200M (sudo, in a terminal)"),
+    "Core dumps": ("coredumps", "Remove all core dumps (sudo, in a terminal)"),
 }
-ROOT_STEPS = ("pacman", "journal")
+ROOT_STEPS = ("pacman", "journal", "coredumps")
 BROOM = "\U000f00e2"
 # Logical pixels the body reserves: fits a long name beside a reclaimable
 # note and its broom, so the card rarely grows after it opens.
