@@ -1,40 +1,19 @@
 """Filesystems, how full they are, and the usual things that fill them."""
 
-import json
 import os
-import re
-import shutil
+import sys
 import time
 
-from common import button, clear, confirm, hbox, human, label, launch, row, run_async, vbox
+from common import button, clear, confirm, hbox, human, label, launch, row, vbox
 from gauge import Gauge, severity
 
-HOME = os.path.expanduser("~")
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import disk_measure  # noqa: E402
+from disk_measure import HOME  # noqa: E402
 
-# Folders that tend to grow, sized with one du when the popup opens. A full
-# du of the home folder takes tens of seconds; these take about one.
-FOLDERS = (
-    ("Pacman package cache", ("/var/cache/pacman/pkg",), "paccache -rk1 (needs sudo)"),
-    ("~/.cache", (HOME + "/.cache",), "Per-app caches; yay keeps AUR builds in ~/.cache/yay"),
-    ("Cargo and rustup", (HOME + "/.cargo", HOME + "/.rustup"),
-     "cargo cache --autoclean; rustup toolchain list, then remove old ones"),
-    ("~/.npm", (HOME + "/.npm",), "npm cache clean --force"),
-    ("Trash", (HOME + "/.local/share/Trash",), "Empty the trash"),
-    ("System journal", ("/var/log/journal",), "journalctl --vacuum-size=200M (needs sudo)"),
-    ("Core dumps", ("/var/lib/systemd/coredump",), "coredumpctl list; rm the old ones (needs sudo)"),
-)
-ENGINES = (
-    ("Docker", "docker", "docker system prune; add --volumes to drop unused volumes too"),
-    ("Podman", "podman", "podman system prune"),
-)
-SNAPPER_TIP = "snapper list; snapper delete NUMBER (needs sudo)"
-# scripts/ in this checkout; popups run from it through symlinks.
-SCRIPTS = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))), "scripts")
-ALLOW_SCRIPT = os.path.join(SCRIPTS, "allow-snapshot-sizes").replace(HOME, "~", 1)
-CLEAN_SCRIPT = os.path.join(SCRIPTS, "clean-disk")
+MEASURE = os.path.realpath(disk_measure.__file__)
 # Suspects with a safe cleanup: (clean-disk step, what its broom removes).
-# pacman and journal need sudo, so they run in a terminal: no polkit agent
-# runs under dwl.
+# Root steps run in a terminal for sudo: no polkit agent runs under dwl.
 STEPS = {
     "Docker": ("docker", "Remove Docker build cache and dangling images"),
     "Podman": ("podman", "Remove Podman dangling images"),
@@ -49,55 +28,15 @@ BROOM = "\U000f00e2"
 # Logical pixels the body reserves: fits a long name beside a reclaimable
 # note and its broom, so the card rarely grows after it opens.
 MIN_WIDTH = 440
-SNAPPER_DENIED = ("snapper does not let you read its snapshots. To show them and their size here, "
-                  f"run once: sudo {ALLOW_SCRIPT}\n"
-                  "It sets ALLOW_USERS in /etc/snapper/configs/root and turns on btrfs quotas.")
-SNAPPER_NO_SIZE = f"\nSize needs btrfs quotas: sudo {ALLOW_SCRIPT}"
-# snapper asks snapperd over D-Bus; a stuck snapperd would leave the row measuring forever.
-SNAPPER_TIMEOUT = 10
-SNAPPER_STUCK = (f"snapper list did not answer in {SNAPPER_TIMEOUT} s; snapperd may be stuck. "
-                 "Restart it: sudo systemctl restart snapperd")
 
 
-def parse_size(text):
-    """Bytes from a size as docker and podman print it, such as 9.656GB or 0B.
-    Their units are powers of 1000."""
-    m = re.match(r"\s*([\d.]+)\s*([kKMGTP]?)B", text or "")
-    if not m:
-        return 0
-    return int(float(m.group(1)) * 1000 ** ("", "k", "m", "g", "t", "p").index(m.group(2).lower()))
-
-
-def parse_engine(out):
-    """(size, reclaimable) bytes from `system df --format '{{json .}}'`."""
-    size = free = 0
-    for line in out.splitlines():
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        size += parse_size(entry.get("Size"))
-        free += parse_size(entry.get("Reclaimable"))
-    return size, free
-
-
-def parse_du(out):
-    """{path: bytes} from du -sb. du also prints errors, which are skipped."""
-    sizes = {}
-    for line in out.splitlines():
-        size, _, path = line.partition("\t")
-        if size.isdigit() and path:
-            sizes[path] = int(size)
-    return sizes
-
-
-def parse_snapper(out):
-    """(snapshots, bytes or None) from `snapper --jsonout list -a`. Snapshot 0
-    is the live filesystem. Used space shows only with btrfs quotas on."""
-    data = json.loads(out)
-    snaps = [s for config in data.values() for s in config if s.get("number")]
-    used = [s["used-space"] for s in snaps if isinstance(s.get("used-space"), int)]
-    return len(snaps), (sum(used) if used else None)
+def ago(seconds):
+    """How long ago, in words, for the section header."""
+    if seconds < 60:
+        return "just now"
+    if seconds < 3600:
+        return f"{seconds // 60:.0f} min ago"
+    return f"{seconds // 3600:.0f} h ago"
 
 
 class Disk(Gauge):
@@ -118,10 +57,9 @@ class Disk(Gauge):
     def __init__(self, app):
         super().__init__(app)
         self.prev = None
-        # {name: (bytes or None, note, tooltip)}; a name absent is still measuring.
-        self.suspects = {}
-        self.pending = set()
-        self.cleaning = set()
+        # From disk_measure's file, read again on each refresh:
+        # {name: (bytes or None, note, tooltip)} and {name: "measuring" or "cleaning"}.
+        self.suspects, self.pending, self.measured = {}, {}, 0
         self.scanned = False
         # The card keeps its width while rows fill in and the I/O rates
         # change: the sub line is cut short instead of widening it, and
@@ -139,67 +77,17 @@ class Disk(Gauge):
         self.foot.append(investigate)
 
     def scan(self):
-        """Size the usual suspects once per open; rows fill in as they finish."""
+        """Start a measuring run. It runs detached, so it finishes and saves
+        its results even when the popup closes first; it quits at once when
+        a run is already on."""
         self.scanned = True
-        for name, cmd, tip in ENGINES:
-            if shutil.which(cmd):
-                self.pending.add(name)
-                self.measure_engine(name, cmd, tip)
-        if shutil.which("snapper"):
-            self.pending.add("Snapshots")
-            run_async(["timeout", str(SNAPPER_TIMEOUT), "snapper", "--jsonout", "list", "-a"], self.snapper_loaded)
-        paths = [p for _n, ps, _t in FOLDERS for p in ps if os.path.isdir(p)]
-        if paths:
-            self.pending.update(n for n, ps, _t in FOLDERS if any(p in paths for p in ps))
-            run_async(["du", "-sxb", "--"] + paths, self.du_loaded)
+        launch([sys.executable, MEASURE])
 
-    def measure_engine(self, name, cmd, tip):
-        run_async([cmd, "system", "df", "--format", "{{json .}}"],
-                  lambda ok, out: self.engine_loaded(name, tip, ok, out))
-
-    def remeasure(self, name):
-        """Size one suspect again, as after its broom ran."""
-        self.cleaning.discard(name)
-        for n, cmd, tip in ENGINES:
-            if n == name:
-                self.measure_engine(name, cmd, tip)
-                return
-        paths = [p for n, ps, _t in FOLDERS if n == name for p in ps if os.path.isdir(p)]
-        if paths:
-            run_async(["du", "-sxb", "--"] + paths, self.du_loaded)
-        else:
-            self.du_loaded(True, "")
-
-    def engine_loaded(self, name, tip, ok, out):
-        self.pending.discard(name)
-        if not ok:
-            self.suspects[name] = (None, "unavailable", out.strip().splitlines()[-1][:120] if out.strip() else tip)
-            return
-        size, free = parse_engine(out)
-        self.suspects[name] = (size, f"{human(free)} reclaimable of {human(size)}" if free else "", tip)
-
-    def snapper_loaded(self, ok, out):
-        self.pending.discard("Snapshots")
-        if not ok and not out.strip():
-            # timeout killed snapper before it printed anything.
-            self.suspects["Snapshots"] = (None, "timed out", SNAPPER_STUCK)
-            return
-        try:
-            count, used = parse_snapper(out) if ok else (None, None)
-        except (ValueError, AttributeError, TypeError):
-            count, used = None, None
-        if count is None:
-            self.suspects["Snapshots"] = (None, "no access", SNAPPER_DENIED)
-        elif count:
-            note = f"{count} snapshot{'s' if count != 1 else ''}" + ("" if used is not None else ", size unknown")
-            self.suspects["Snapshots"] = (used, note, SNAPPER_TIP + ("" if used is not None else SNAPPER_NO_SIZE))
-
-    def du_loaded(self, _ok, out):
-        sizes = parse_du(out)
-        for name, paths, tip in FOLDERS:
-            if name in self.pending:
-                self.pending.discard(name)
-                self.suspects[name] = (sum(sizes.get(p, 0) for p in paths), "", tip)
+    def load(self):
+        data = disk_measure.load()
+        self.suspects = {n: tuple(v) for n, v in data["suspects"].items()}
+        self.pending = {n: v[0] for n, v in data["pending"].items()}
+        self.measured = data["time"]
 
     def summary(self):
         """The measured suspects as one sentence for the agent's prompt."""
@@ -220,21 +108,19 @@ class Disk(Gauge):
         return sorted(items, key=lambda kv: (kv[1][0] is None, -(kv[1][0] or 0), kv[0]))
 
     def clean(self, name):
-        """Run the suspect's clean-disk step: in the background, then size it
-        again; or, when it needs sudo, in a terminal."""
+        """Run the suspect's clean-disk step, then size it again: detached,
+        or in a terminal when it needs sudo."""
         step = STEPS[name][0]
         if step in ROOT_STEPS:
-            launch(["dwm-sensible-terminal", "-e", CLEAN_SCRIPT, step])
+            launch(["dwm-sensible-terminal", "-e", sys.executable, MEASURE, "--clean", step, name])
             self.app.quit()
             return
-        self.suspects.pop(name, None)
-        self.pending.add(name)
-        self.cleaning.add(name)
-        run_async([CLEAN_SCRIPT, step], lambda _ok, _out: self.remeasure(name))
-        self.refresh()
+        launch([sys.executable, MEASURE, "--clean", step, name])
+        self.pending[name] = "cleaning"
+        self.refresh(load=False)
 
     def broom(self, name):
-        b = button(BROOM, lambda: None, "btn small")
+        b = button(BROOM, lambda: None, "btn small icon")
         b.set_tooltip_text(STEPS[name][1])
         confirm(b, lambda: self.clean(name), BROOM + "?")  # short: the row must not widen
         return b
@@ -289,9 +175,11 @@ class Disk(Gauge):
         dt = now - prev[1]
         return [(s - p) * 512 / dt for s, p in zip(sectors, prev[0])]
 
-    def refresh(self):
+    def refresh(self, load=True):
         if not self.scanned:
             self.scan()
+        if load:
+            self.load()
         rates = self.io()
         clear(self.body)
         fss = self.filesystems()
@@ -311,14 +199,18 @@ class Disk(Gauge):
                 box.append(self.bar(used / size, severity(used / size)))
             self.body.append(box)
 
-        self.body.append(label("USUAL SUSPECTS", "sect"))
+        when = "updating…" if self.pending else ago(time.time() - self.measured) if self.measured else ""
+        self.body.append(label("USUAL SUSPECTS" + (f" · {when}" if when else ""), "sect"))
         box = vbox(2)
         for name, (size, note, tip) in self.ranked():
+            if self.pending.get(name) == "cleaning":
+                continue
             meta = " · ".join(x for x in (note, self.size_text(size, note)) if x)
             right = hbox(label(meta, "meta"), self.broom(name), spacing=8) if size and name in STEPS else meta
             line = row(None, name, right)
             line.set_tooltip_text(tip)
             box.append(line)
-        for name in sorted(self.pending):
-            box.append(row(None, name, "cleaning…" if name in self.cleaning else "measuring…"))
+        # A suspect being cleaned, or measured for the first time, has no number to show yet.
+        for name in sorted(n for n, state in self.pending.items() if state == "cleaning" or n not in self.suspects):
+            box.append(row(None, name, "cleaning…" if self.pending[name] == "cleaning" else "measuring…"))
         self.body.append(box)

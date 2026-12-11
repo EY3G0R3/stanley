@@ -51,66 +51,151 @@ fake_common = types.SimpleNamespace(
 fake_gauge = types.SimpleNamespace(
     Gauge=type("Gauge", (Panel,), {"headline": lambda *_: None, "bar": lambda *_: Widget()}),
     severity=lambda f: "c")
-spec = importlib.util.spec_from_file_location(
-    "disk_popup", Path(__file__).resolve().parents[1] / "src/popups/disk.py")
+POPUPS = Path(__file__).resolve().parents[1] / "src/popups"
+spec = importlib.util.spec_from_file_location("disk_popup", POPUPS / "disk.py")
 disk = importlib.util.module_from_spec(spec)
 with patch.dict(sys.modules, common=fake_common, gauge=fake_gauge):
     spec.loader.exec_module(disk)
+measure = disk.disk_measure
 
 DOCKER = "\n".join(json.dumps(e) for e in (
     {"Type": "Images", "Size": "16.73GB", "Reclaimable": "9.656GB (57%)"},
     {"Type": "Containers", "Size": "0B", "Reclaimable": "0B"},
     {"Type": "Build Cache", "Size": "1.5kB", "Reclaimable": "500B"}))
-SNAPPER = json.dumps({"root": [{"number": 0}, {"number": 1, "used-space": 100},
-                               {"number": 2, "used-space": 50}]})
+SNAPPER = json.dumps({"root": [{"number": 0}, {"number": 1}, {"number": 2}]})
 
 
 class ParserTests(unittest.TestCase):
     def test_sizes(self):
-        self.assertEqual(disk.parse_size("9.656GB (57%)"), 9_656_000_000)
-        self.assertEqual(disk.parse_size("1.5kB"), 1500)
-        self.assertEqual(disk.parse_size("0B"), 0)
-        self.assertEqual(disk.parse_size(None), 0)
+        self.assertEqual(measure.parse_size("9.656GB (57%)"), 9_656_000_000)
+        self.assertEqual(measure.parse_size("1.5kB"), 1500)
+        self.assertEqual(measure.parse_size("0B"), 0)
+        self.assertEqual(measure.parse_size(None), 0)
 
     def test_engine(self):
-        self.assertEqual(disk.parse_engine("WARNING: noise\n" + DOCKER),
+        self.assertEqual(measure.parse_engine("WARNING: noise\n" + DOCKER),
                          (16_730_001_500, 9_656_000_500))
 
     def test_du_skips_errors(self):
-        self.assertEqual(disk.parse_du("du: cannot read '/x': Permission denied\n12\t/a\n"), {"/a": 12})
+        self.assertEqual(measure.parse_du("du: cannot read '/x': Permission denied\n12\t/a\n"), {"/a": 12})
 
     def test_snapper(self):
-        self.assertEqual(disk.parse_snapper(SNAPPER), (2, 150))
-        self.assertEqual(disk.parse_snapper(json.dumps({"root": [{"number": 0}, {"number": 3}]})), (1, None))
+        self.assertEqual(measure.parse_snapper(SNAPPER), [1, 2])
+
+
+class MeasureTests(unittest.TestCase):
+    """disk_measure with each command answered from results by program name."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = os.path.join(tmp.name, "disk.json")
+
+    def measure(self, results, names, folders=()):
+        argvs = []
+
+        def run(argv, timeout=None):
+            argvs.append(argv)
+            return results[argv[0]](argv)
+        with patch.object(measure, "run", side_effect=run), \
+                patch.object(measure, "which", side_effect=lambda c: c in results), \
+                patch.object(measure.os.path, "isdir", side_effect=lambda p: p in folders):
+            measure.measure(names, self.path)
+        return measure.load(self.path), argvs
+
+    def test_results_land_in_the_file(self):
+        cache, pkg = measure.HOME + "/.cache", "/var/cache/pacman/pkg"
+        data, _ = self.measure({"docker": lambda _: (True, DOCKER),
+                                "du": lambda _: (True, f"300\t{cache}\n0\t{pkg}\n")},
+                               ["Docker", "~/.cache", "Pacman package cache"], (cache, pkg))
+        self.assertEqual(data["suspects"]["~/.cache"], [300, "", measure.FOLDERS[1][2]])
+        self.assertEqual(data["suspects"]["Docker"][1], "9.0 GiB reclaimable of 15.6 GiB")
+        self.assertEqual(data["pending"], {})
+        self.assertGreater(data["time"], 0)
+
+    def test_snapshot_sizes_come_from_btrfs_quotas(self):
+        sizes = {1: 100, 2: 50}
+        with patch.object(measure, "btrfs_sysfs", return_value="/sys/fs/btrfs/x"), \
+                patch.object(measure, "snapshot_bytes", side_effect=lambda n, _fs: sizes[n]):
+            data, argvs = self.measure({"snapper": lambda _: (True, SNAPPER)}, ["Snapshots"])
+        # used-space stalls snapperd, so the list asks only for numbers.
+        self.assertEqual(argvs, [["snapper", "--jsonout", "-c", "root", "list", "--columns", "number"]])
+        self.assertEqual(data["suspects"]["Snapshots"][:2], [150, "2 snapshots"])
+        sizes = {1: None, 2: None}
+        with patch.object(measure, "btrfs_sysfs", return_value="/sys/fs/btrfs/x"), \
+                patch.object(measure, "snapshot_bytes", side_effect=lambda n, _fs: sizes[n]):
+            data, _ = self.measure({"snapper": lambda _: (True, SNAPPER)}, ["Snapshots"])
+        self.assertEqual(data["suspects"]["Snapshots"][:2], [None, "2 snapshots, size unknown"])
+        self.assertIn("sudo " + measure.ALLOW_SCRIPT, data["suspects"]["Snapshots"][2])
+        self.assertTrue(os.access(os.path.expanduser(measure.ALLOW_SCRIPT), os.X_OK))
+
+    def test_snapper_failures(self):
+        data, _ = self.measure({"snapper": lambda _: (None, "")}, ["Snapshots"])
+        self.assertEqual(data["suspects"]["Snapshots"][:2], [None, "timed out"])
+        self.assertIn("systemctl restart snapperd", data["suspects"]["Snapshots"][2])
+        data, _ = self.measure({"snapper": lambda _: (False, "No permissions.")}, ["Snapshots"])
+        self.assertEqual(data["suspects"]["Snapshots"][:2], [None, "no access"])
+
+    def test_engine_failure_reads_unavailable(self):
+        data, _ = self.measure({"docker": lambda _: (False, "permission denied while trying to connect")},
+                               ["Docker"])
+        self.assertEqual(data["suspects"]["Docker"][:2], [None, "unavailable"])
+
+    def test_one_suspect_again_keeps_the_others(self):
+        npm, cache = measure.HOME + "/.npm", measure.HOME + "/.cache"
+        self.measure({"du": lambda _: (True, f"5\t{npm}\n7\t{cache}\n")}, ["~/.npm", "~/.cache"], (npm, cache))
+        data, argvs = self.measure({"du": lambda _: (True, f"2\t{npm}\n")}, ["~/.npm"], (npm, cache))
+        self.assertEqual(argvs, [["du", "-sxb", "--", npm]])
+        self.assertEqual((data["suspects"]["~/.npm"][0], data["suspects"]["~/.cache"][0]), (2, 7))
+
+    def test_pending_of_a_dead_run_is_dropped(self):
+        with open(self.path, "w") as f:
+            json.dump({"time": 1, "suspects": {}, "pending": {"Trash": ["measuring", 2 ** 22 + 1],
+                                                              "Docker": ["cleaning", os.getpid()]}}, f)
+        self.assertEqual(measure.load(self.path)["pending"], {"Docker": ["cleaning", os.getpid()]})
 
 
 class PopupTests(unittest.TestCase):
-    def open(self, results):
-        """Run the scan with each command answered from results by program name."""
-        view = disk.Disk(types.SimpleNamespace(quit=lambda: None))
-        cache, pkg = disk.HOME + "/.cache", "/var/cache/pacman/pkg"
-        # A command run under `timeout N` is answered by the program it wraps.
-        prog = lambda cmd: cmd[2] if cmd[0] == "timeout" else cmd[0]
-        with patch.object(disk, "run_async", side_effect=lambda cmd, cb: cb(*results[prog(cmd)](cmd))), \
-                patch.object(disk.shutil, "which", side_effect=lambda c: c in results), \
-                patch.object(disk.os.path, "isdir", side_effect=lambda p: p in (cache, pkg)):
-            view.scan()
+    def view(self, suspects=None, pending=None, quit=lambda: None):
+        view = disk.Disk(types.SimpleNamespace(quit=quit))
+        view.scanned = True
+        data = {"time": disk.time.time() - 300, "suspects": suspects or {},
+                "pending": {n: [s, 1] for n, s in (pending or {}).items()}}
+        patcher = patch.object(disk.disk_measure, "load", side_effect=lambda: json.loads(json.dumps(data)))
+        patcher.start()
+        self.addCleanup(patcher.stop)
         return view
 
+    def rows(self, view):
+        """{name: right-hand widget} for each suspect row, and the section header."""
+        with patch.object(disk.Disk, "filesystems", return_value=[("/", 1000, 900, 100)]), \
+                patch.object(disk.Disk, "io", return_value=None):
+            view.refresh()
+        header = view.body.children[-2].text
+        return {r.children[0].text: r.children[1] for r in view.body.children[-1].children
+                if isinstance(r, Widget)}, header
+
+    def brooms(self, right):
+        return [w for w in right.children if w.text == disk.BROOM]
+
+    def test_open_starts_a_detached_run(self):
+        launched = []
+        view = self.view()
+        view.scanned = False
+        with patch.object(disk, "launch", side_effect=launched.append):
+            self.rows(view)
+        self.assertEqual(launched, [[sys.executable, disk.MEASURE]])
+        self.assertTrue(os.access(disk.MEASURE, os.X_OK))
+
     def test_rows_and_prompt(self):
-        cache, pkg = disk.HOME + "/.cache", "/var/cache/pacman/pkg"
-        view = self.open({"docker": lambda _: (True, DOCKER), "snapper": lambda _: (False, "No permissions."),
-                          "du": lambda cmd: (True, f"300\t{cache}\n0\t{pkg}\n")})
-        self.assertFalse(view.pending)
-        names = [n for n, _ in view.ranked()]
+        view = self.view({"Docker": [16730001500, "9656000500B reclaimable of 16730001500B", "t"],
+                          "~/.cache": [300, "", "t"], "Pacman package cache": [0, "", "t"],
+                          "Snapshots": [None, "no access", "t"]})
+        rows, header = self.rows(view)
         # Largest first, the empty pacman cache dropped, the unsized row last.
-        self.assertEqual(names, ["Docker", "~/.cache", "Snapshots"])
-        self.assertEqual(view.suspects["Snapshots"][1], "no access")
-        # The tooltip names the setup script, and the script exists.
-        self.assertIn("sudo " + disk.ALLOW_SCRIPT, view.suspects["Snapshots"][2])
-        self.assertTrue(os.access(os.path.expanduser(disk.ALLOW_SCRIPT), os.X_OK))
+        self.assertEqual(list(rows), ["Docker", "~/.cache", "Snapshots"])
+        self.assertEqual(header, "USUAL SUSPECTS · 5 min ago")
         self.assertIn("Docker: 9656000500B reclaimable of 16730001500B;", view.summary())
-        self.assertEqual(view.size_text(16730001500, view.suspects["Docker"][1]), "")
         launched = []
         with patch.object(disk, "launch", side_effect=launched.append), \
                 patch.object(disk.Disk, "filesystems", return_value=[("/", 1000, 900, 100)]):
@@ -120,27 +205,12 @@ class PopupTests(unittest.TestCase):
         self.assertIn("~/.cache: 300B", prompt)
         self.assertIn("Delete nothing", prompt)
 
-    def test_each_pending_suspect_gets_its_own_row(self):
-        view = self.open({"snapper": lambda _: (True, SNAPPER), "du": lambda _: (True, "")})
-        view.pending = {"Snapshots", "Core dumps"}
-        with patch.object(disk.Disk, "filesystems", return_value=[("/", 1000, 900, 100)]), \
-                patch.object(disk.Disk, "io", return_value=None), \
-                patch.object(disk.Disk, "headline", create=True), patch.object(disk.Disk, "bar", create=True):
-            view.refresh()
-        rows = [[w.text for w in r.children] for r in view.body.children[-1].children if isinstance(r, Widget)]
-        self.assertEqual(rows[-2:], [["Core dumps", "measuring…"], ["Snapshots", "measuring…"]])
-
-    def test_snapper_runs_under_a_time_limit(self):
-        argvs = []
-        view = self.open({"snapper": lambda cmd: (argvs.append(cmd), (False, ""))[1], "du": lambda _: (True, "")})
-        self.assertEqual(argvs, [["timeout", "10", "snapper", "--jsonout", "list", "-a"]])
-        self.assertEqual(view.suspects["Snapshots"][:2], (None, "timed out"))
-        self.assertIn("systemctl restart snapperd", view.suspects["Snapshots"][2])
-
-    def test_engine_failure_reads_unavailable(self):
-        view = self.open({"docker": lambda _: (False, "permission denied while trying to connect"),
-                          "du": lambda _: (True, "")})
-        self.assertEqual(view.suspects["Docker"][:2], (None, "unavailable"))
+    def test_old_numbers_stay_while_a_run_updates_them(self):
+        view = self.view({"~/.npm": [500, "", "t"]}, {"~/.npm": "measuring", "Core dumps": "measuring"})
+        rows, header = self.rows(view)
+        self.assertEqual(header, "USUAL SUSPECTS · updating…")
+        self.assertEqual(rows["~/.npm"].children[0].text, "500B")
+        self.assertEqual(rows["Core dumps"].text, "measuring…")
 
     def test_foot_buttons(self):
         view = disk.Disk(types.SimpleNamespace(quit=lambda: None))
@@ -154,58 +224,40 @@ class PopupTests(unittest.TestCase):
         self.assertEqual(view.sub.props["set_max_width_chars"], (1,))
         self.assertIn("set_ellipsize", view.sub.props)
 
-    def rows(self, view):
-        """{name: right-hand widget} for each suspect row."""
-        with patch.object(disk.Disk, "filesystems", return_value=[("/", 1000, 900, 100)]), \
-                patch.object(disk.Disk, "io", return_value=None):
-            view.refresh()
-        return {r.children[0].text: r.children[1] for r in view.body.children[-1].children if isinstance(r, Widget)}
-
-    def brooms(self, right):
-        return [w for w in right.children if w.text == disk.BROOM]
-
     def test_brooms_on_cleanable_rows_only(self):
-        view = disk.Disk(types.SimpleNamespace(quit=lambda: None))
-        view.scanned = True
-        view.suspects = {"~/.npm": (500, "", ""), "~/.cache": (900, "", ""),
-                         "Pacman package cache": (700, "", ""), "Trash": (0, "", "")}
-        rows = self.rows(view)
-        self.assertEqual(len(self.brooms(rows["~/.npm"])), 1)
-        self.assertEqual(len(self.brooms(rows["Pacman package cache"])), 1)
+        view = self.view({"~/.npm": [500, "", ""], "~/.cache": [900, "", ""], "Core dumps": [800, "", ""],
+                          "Pacman package cache": [700, "", ""], "Trash": [0, "", ""],
+                          "Snapshots": [600, "", ""]})
+        rows, _ = self.rows(view)
+        for name in ("~/.npm", "Pacman package cache"):
+            self.assertEqual(len(self.brooms(rows[name])), 1, name)
         self.assertEqual(rows["~/.cache"].children, [])
+        self.assertEqual(rows["Snapshots"].children, [])
         self.assertNotIn("Trash", rows)  # empty rows are dropped
 
-    @patch.object(disk.Disk, "io", return_value=None)
-    @patch.object(disk.Disk, "filesystems", return_value=[("/", 1000, 900, 100)])
-    def test_user_broom_cleans_in_background_then_measures_again(self, *_):
-        view = disk.Disk(types.SimpleNamespace(quit=lambda: None))
-        view.scanned = True
-        view.suspects = {"~/.npm": (500, "", "tip")}
-        calls = []
-        with patch.object(disk, "run_async", side_effect=lambda cmd, cb: calls.append((cmd, cb))), \
-                patch.object(disk.os.path, "isdir", return_value=True):
-            self.brooms(self.rows(view)["~/.npm"])[0].callback()
-            self.assertEqual(calls[0][0], [disk.CLEAN_SCRIPT, "npm"])
-            self.assertEqual(self.rows(view)["~/.npm"].text, "cleaning…")
-            calls[0][1](True, "")
-        self.assertEqual(calls[1][0], ["du", "-sxb", "--", disk.HOME + "/.npm"])
-        calls[1][1](True, f"20\t{disk.HOME}/.npm\n")
-        self.assertEqual(view.suspects["~/.npm"], (20, "", "npm cache clean --force"))
-        self.assertFalse(view.pending)
-
-    @patch.object(disk.Disk, "io", return_value=None)
-    @patch.object(disk.Disk, "filesystems", return_value=[("/", 1000, 900, 100)])
-    def test_root_broom_opens_a_terminal(self, *_):
-        quit_calls, launched = [], []
-        view = disk.Disk(types.SimpleNamespace(quit=lambda: quit_calls.append(1)))
-        view.scanned = True
-        view.suspects = {"System journal": (500, "", "")}
+    def test_user_broom_cleans_detached(self):
+        launched = []
+        view = self.view({"~/.npm": [500, "", "tip"]})
+        rows, _ = self.rows(view)
         with patch.object(disk, "launch", side_effect=launched.append), \
-                patch.object(disk, "run_async", side_effect=AssertionError):
-            self.brooms(self.rows(view)["System journal"])[0].callback()
-        self.assertEqual(launched, [["dwm-sensible-terminal", "-e", disk.CLEAN_SCRIPT, "journal"]])
+                patch.object(disk.Disk, "filesystems", return_value=[("/", 1000, 900, 100)]), \
+                patch.object(disk.Disk, "io", return_value=None):
+            self.brooms(rows["~/.npm"])[0].callback()
+        self.assertEqual(launched, [[sys.executable, disk.MEASURE, "--clean", "npm", "~/.npm"]])
+        # The row says so at once, before the run writes its state to the file.
+        row = [r for r in view.body.children[-1].children if isinstance(r, Widget)][0]
+        self.assertEqual([w.text for w in row.children], ["~/.npm", "cleaning…"])
+
+    def test_root_broom_opens_a_terminal(self):
+        quit_calls, launched = [], []
+        view = self.view({"System journal": [500, "", ""]}, quit=lambda: quit_calls.append(1))
+        rows, _ = self.rows(view)
+        with patch.object(disk, "launch", side_effect=launched.append):
+            self.brooms(rows["System journal"])[0].callback()
+        self.assertEqual(launched, [["dwm-sensible-terminal", "-e", sys.executable, disk.MEASURE,
+                                     "--clean", "journal", "System journal"]])
         self.assertEqual(quit_calls, [1])
-        self.assertTrue(os.access(disk.CLEAN_SCRIPT, os.X_OK))
+        self.assertTrue(os.access(measure.CLEAN_SCRIPT, os.X_OK))
 
 
 class CleanScriptTests(unittest.TestCase):
@@ -214,7 +266,7 @@ class CleanScriptTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             bin_dir, home, log = Path(tmp, "bin"), Path(tmp, "home"), Path(tmp, "log")
             bin_dir.mkdir()
-            for tool in ("docker", "podman", "npm", "gio", "paccache", "journalctl"):
+            for tool in ("docker", "podman", "npm", "gio", "paccache", "journalctl", "find"):
                 stub = bin_dir / tool
                 stub.write_text(f'#!/bin/sh\necho "{tool} $*" >> "$LOG"\n')
                 stub.chmod(0o755)
@@ -222,10 +274,11 @@ class CleanScriptTests(unittest.TestCase):
             (bin_dir / "sudo").chmod(0o755)
             for d in ("registry/cache/x", "registry/src/x", "git/checkouts/x", "bin"):
                 (home / ".cargo" / d).mkdir(parents=True)
+            (home / ".cache").mkdir()
             env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(home), "LOG": str(log)}
-            proc = subprocess.run([disk.CLEAN_SCRIPT, *steps], env=env, stdin=subprocess.DEVNULL,
+            proc = subprocess.run([measure.CLEAN_SCRIPT, *steps], env=env, stdin=subprocess.DEVNULL,
                                   capture_output=True, timeout=30)
-            ran = log.read_text().splitlines() if log.exists() else []
+            ran = log.read_text().replace(str(home), "~").splitlines() if log.exists() else []
             return proc.returncode, ran, sorted(p.name for p in (home / ".cargo").rglob("*"))
 
     def test_runs_only_the_named_steps(self):
