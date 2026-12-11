@@ -32,9 +32,20 @@ SNAPPER_TIP = "snapper list; snapper delete NUMBER (needs sudo)"
 SCRIPTS = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))), "scripts")
 ALLOW_SCRIPT = os.path.join(SCRIPTS, "allow-snapshot-sizes").replace(HOME, "~", 1)
 CLEAN_SCRIPT = os.path.join(SCRIPTS, "clean-disk")
-CLEAN_TIP = ("Open a terminal that cleans the safe suspects: Docker build cache and dangling images, "
-             "npm and cargo download caches, the trash, and with sudo old pacman packages and the "
-             "journal beyond 200M. Everything is downloaded again when needed.")
+# Suspects with a safe cleanup: (clean-disk step, what its broom removes).
+# pacman and journal need sudo, so they run in a terminal: no polkit agent
+# runs under dwl.
+STEPS = {
+    "Docker": ("docker", "Remove Docker build cache and dangling images"),
+    "Podman": ("podman", "Remove Podman dangling images"),
+    "~/.npm": ("npm", "Clear the npm cache"),
+    "Cargo and rustup": ("cargo", "Remove cargo's downloaded crates and git checkouts"),
+    "Trash": ("trash", "Empty the trash"),
+    "Pacman package cache": ("pacman", "Remove old pacman packages, keeping the newest (sudo, in a terminal)"),
+    "System journal": ("journal", "Shrink the system journal to 200M (sudo, in a terminal)"),
+}
+ROOT_STEPS = ("pacman", "journal")
+BROOM = "\U000f00e2"
 SNAPPER_DENIED = ("snapper does not let you read its snapshots. To show them and their size here, "
                   f"run once: sudo {ALLOW_SCRIPT}\n"
                   "It sets ALLOW_USERS in /etc/snapper/configs/root and turns on btrfs quotas.")
@@ -107,15 +118,12 @@ class Disk(Gauge):
         # {name: (bytes or None, note, tooltip)}; a name absent is still measuring.
         self.suspects = {}
         self.pending = set()
+        self.cleaning = set()
         self.scanned = False
 
     def build_foot(self):
         self.foot_button("Disks…", ["gnome-disks"])
         self.spacer()
-        clean = button("\U000f00e2 Clean", lambda: None)
-        clean.set_tooltip_text(CLEAN_TIP)
-        confirm(clean, self.clean)
-        self.foot.append(clean)
         investigate = button("Investigate", self.investigate)
         investigate.set_tooltip_text("Start an agent that finds what fills the disk and suggests what to delete")
         self.foot.append(investigate)
@@ -126,8 +134,7 @@ class Disk(Gauge):
         for name, cmd, tip in ENGINES:
             if shutil.which(cmd):
                 self.pending.add(name)
-                run_async([cmd, "system", "df", "--format", "{{json .}}"],
-                          lambda ok, out, n=name, t=tip: self.engine_loaded(n, t, ok, out))
+                self.measure_engine(name, cmd, tip)
         if shutil.which("snapper"):
             self.pending.add("Snapshots")
             run_async(["timeout", str(SNAPPER_TIMEOUT), "snapper", "--jsonout", "list", "-a"], self.snapper_loaded)
@@ -135,6 +142,23 @@ class Disk(Gauge):
         if paths:
             self.pending.update(n for n, ps, _t in FOLDERS if any(p in paths for p in ps))
             run_async(["du", "-sxb", "--"] + paths, self.du_loaded)
+
+    def measure_engine(self, name, cmd, tip):
+        run_async([cmd, "system", "df", "--format", "{{json .}}"],
+                  lambda ok, out: self.engine_loaded(name, tip, ok, out))
+
+    def remeasure(self, name):
+        """Size one suspect again, as after its broom ran."""
+        self.cleaning.discard(name)
+        for n, cmd, tip in ENGINES:
+            if n == name:
+                self.measure_engine(name, cmd, tip)
+                return
+        paths = [p for n, ps, _t in FOLDERS if n == name for p in ps if os.path.isdir(p)]
+        if paths:
+            run_async(["du", "-sxb", "--"] + paths, self.du_loaded)
+        else:
+            self.du_loaded(True, "")
 
     def engine_loaded(self, name, tip, ok, out):
         self.pending.discard(name)
@@ -185,9 +209,25 @@ class Disk(Gauge):
         items = [(n, v) for n, v in self.suspects.items() if v[0] or v[1]]
         return sorted(items, key=lambda kv: (kv[1][0] is None, -(kv[1][0] or 0), kv[0]))
 
-    def clean(self):
-        launch(["dwm-sensible-terminal", "-e", CLEAN_SCRIPT])
-        self.app.quit()
+    def clean(self, name):
+        """Run the suspect's clean-disk step: in the background, then size it
+        again; or, when it needs sudo, in a terminal."""
+        step = STEPS[name][0]
+        if step in ROOT_STEPS:
+            launch(["dwm-sensible-terminal", "-e", CLEAN_SCRIPT, step])
+            self.app.quit()
+            return
+        self.suspects.pop(name, None)
+        self.pending.add(name)
+        self.cleaning.add(name)
+        run_async([CLEAN_SCRIPT, step], lambda _ok, _out: self.remeasure(name))
+        self.refresh()
+
+    def broom(self, name):
+        b = button(BROOM, lambda: None, "btn small")
+        b.set_tooltip_text(STEPS[name][1])
+        confirm(b, lambda: self.clean(name), "Clean?")
+        return b
 
     def investigate(self):
         fss = self.filesystems()
@@ -265,9 +305,10 @@ class Disk(Gauge):
         box = vbox(2)
         for name, (size, note, tip) in self.ranked():
             meta = " · ".join(x for x in (note, self.size_text(size, note)) if x)
-            line = row(None, name, meta)
+            right = hbox(label(meta, "meta"), self.broom(name), spacing=8) if size and name in STEPS else meta
+            line = row(None, name, right)
             line.set_tooltip_text(tip)
             box.append(line)
         for name in sorted(self.pending):
-            box.append(row(None, name, "measuring…"))
+            box.append(row(None, name, "cleaning…" if name in self.cleaning else "measuring…"))
         self.body.append(box)

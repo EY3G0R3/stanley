@@ -1,62 +1,47 @@
 #!/bin/sh
-# Clean the disk popup's safe suspects; its Clean button runs this in a terminal.
+# Clean one or more of the disk popup's safe suspects; its row brooms run this.
+#
+# usage: clean-disk STEP...   (docker podman npm cargo trash pacman journal)
 #
 # Everything removed here is a cache that its tool fills again on use:
-#   Docker and Podman build cache and dangling images (not tagged images,
-#   stopped containers, or volumes), the npm cache, cargo's downloaded crates
-#   and git checkouts, the trash, old pacman packages (keeps the newest), and
-#   the system journal beyond 200M. The last two need sudo.
+#   docker   Docker build cache and dangling images (not tagged images,
+#            stopped containers, or volumes)
+#   podman   Podman dangling images
+#   npm      the npm cache
+#   cargo    cargo's downloaded crates and git checkouts
+#   trash    the trash
+#   pacman   old pacman packages, keeping the newest (needs sudo)
+#   journal  the system journal beyond 200M (needs sudo)
 # It skips a step whose tool is missing and goes on when one fails.
 
 have() { command -v "$1" >/dev/null 2>&1; }
 step() { printf '\n== %s\n' "$*"; }
-avail() { df -h --output=avail / | tail -n 1 | tr -d ' '; }
 
-before=$(avail)
-echo "Free on /: $before"
-
-if have docker; then
-	step "Docker build cache and dangling images"
-	docker builder prune -f
-	docker image prune -f
-fi
-if have podman; then
-	step "Podman dangling images"
-	podman image prune -f
-fi
-if have npm; then
-	step "npm cache"
-	npm cache clean --force
-fi
-cargo=${CARGO_HOME:-$HOME/.cargo}
-if [ -d "$cargo" ]; then
-	step "Cargo downloaded crates and git checkouts"
-	rm -rf "$cargo/registry/cache" "$cargo/registry/src" "$cargo/git/checkouts"
-fi
-if have gio; then
-	step "Trash"
-	gio trash --empty
+if [ $# -eq 0 ]; then
+	echo "usage: clean-disk STEP... (docker podman npm cargo trash pacman journal)" >&2
+	exit 2
 fi
 
-if have paccache || have journalctl; then
-	step "Root steps; sudo may ask for your password"
-	if sudo -v; then
-		if have paccache; then
-			step "Pacman package cache"
-			sudo paccache -rk1
-			sudo paccache -ruk0
-		fi
-		if have journalctl; then
-			step "System journal"
-			sudo journalctl --vacuum-size=200M
-		fi
-	else
-		echo "Skipped: no sudo."
-	fi
-fi
+for name; do
+	case $name in
+	docker) have docker && { step "Docker build cache and dangling images"; docker builder prune -f; docker image prune -f; } ;;
+	podman) have podman && { step "Podman dangling images"; podman image prune -f; } ;;
+	npm) have npm && { step "npm cache"; npm cache clean --force; } ;;
+	cargo)
+		cargo=${CARGO_HOME:-$HOME/.cargo}
+		[ -d "$cargo" ] && { step "Cargo downloaded crates and git checkouts"
+			rm -rf "$cargo/registry/cache" "$cargo/registry/src" "$cargo/git/checkouts"; } ;;
+	trash) have gio && { step "Trash"; gio trash --empty; } ;;
+	pacman) have paccache && { step "Pacman package cache; sudo may ask for your password"
+		sudo paccache -rk1; sudo paccache -ruk0; } ;;
+	journal) have journalctl && { step "System journal; sudo may ask for your password"
+		sudo journalctl --vacuum-size=200M; } ;;
+	*) echo "clean-disk: unknown step $name" >&2 ;;
+	esac
+done
 
-printf '\nFree on /: %s before, %s now.\n' "$before" "$(avail)"
 if [ -t 0 ]; then
-	printf 'Press Enter to close. '
+	printf '\nDone. Press Enter to close. '
 	read -r _
 fi
+exit 0

@@ -47,8 +47,10 @@ fake_common = types.SimpleNamespace(
     confirm=lambda btn, action, *_: setattr(btn, "callback", action),
     hbox=box, vbox=box, human=lambda n: f"{n}B", label=lambda text, *_, **__: Widget(text),
     launch=lambda *_: None, run_async=lambda *_: None,
-    row=lambda _icon, name, right=None, **_: box(Widget(name), Widget(right)))
-fake_gauge = types.SimpleNamespace(Gauge=type("Gauge", (Panel,), {}), severity=lambda f: "c")
+    row=lambda _icon, name, right=None, **_: box(Widget(name), Widget(right) if isinstance(right, str) else right))
+fake_gauge = types.SimpleNamespace(
+    Gauge=type("Gauge", (Panel,), {"headline": lambda *_: None, "bar": lambda *_: Widget()}),
+    severity=lambda f: "c")
 spec = importlib.util.spec_from_file_location(
     "disk_popup", Path(__file__).resolve().parents[1] / "src/popups/disk.py")
 disk = importlib.util.module_from_spec(spec)
@@ -141,42 +143,103 @@ class PopupTests(unittest.TestCase):
         self.assertEqual(view.suspects["Docker"][:2], (None, "unavailable"))
 
     def test_foot_buttons(self):
-        quit_calls = []
-        view = disk.Disk(types.SimpleNamespace(quit=lambda: quit_calls.append(1)))
+        view = disk.Disk(types.SimpleNamespace(quit=lambda: None))
         view.build_foot()
-        self.assertEqual([w.text for w in view.foot.children], ["Disks…", "\U000f00e2 Clean", "Investigate"])
-        launched = []
-        with patch.object(disk, "launch", side_effect=launched.append):
-            view.foot.children[1].callback()
-        self.assertEqual(launched, [["dwm-sensible-terminal", "-e", disk.CLEAN_SCRIPT]])
+        self.assertEqual([w.text for w in view.foot.children], ["Disks…", "Investigate"])
+
+    def rows(self, view):
+        """{name: right-hand widget} for each suspect row."""
+        with patch.object(disk.Disk, "filesystems", return_value=[("/", 1000, 900, 100)]), \
+                patch.object(disk.Disk, "io", return_value=None):
+            view.refresh()
+        return {r.children[0].text: r.children[1] for r in view.body.children[-1].children if isinstance(r, Widget)}
+
+    def brooms(self, right):
+        return [w for w in right.children if w.text == disk.BROOM]
+
+    def test_brooms_on_cleanable_rows_only(self):
+        view = disk.Disk(types.SimpleNamespace(quit=lambda: None))
+        view.scanned = True
+        view.suspects = {"~/.npm": (500, "", ""), "~/.cache": (900, "", ""),
+                         "Pacman package cache": (700, "", ""), "Trash": (0, "", "")}
+        rows = self.rows(view)
+        self.assertEqual(len(self.brooms(rows["~/.npm"])), 1)
+        self.assertEqual(len(self.brooms(rows["Pacman package cache"])), 1)
+        self.assertEqual(rows["~/.cache"].children, [])
+        self.assertNotIn("Trash", rows)  # empty rows are dropped
+
+    @patch.object(disk.Disk, "io", return_value=None)
+    @patch.object(disk.Disk, "filesystems", return_value=[("/", 1000, 900, 100)])
+    def test_user_broom_cleans_in_background_then_measures_again(self, *_):
+        view = disk.Disk(types.SimpleNamespace(quit=lambda: None))
+        view.scanned = True
+        view.suspects = {"~/.npm": (500, "", "tip")}
+        calls = []
+        with patch.object(disk, "run_async", side_effect=lambda cmd, cb: calls.append((cmd, cb))), \
+                patch.object(disk.os.path, "isdir", return_value=True):
+            self.brooms(self.rows(view)["~/.npm"])[0].callback()
+            self.assertEqual(calls[0][0], [disk.CLEAN_SCRIPT, "npm"])
+            self.assertEqual(self.rows(view)["~/.npm"].text, "cleaning…")
+            calls[0][1](True, "")
+        self.assertEqual(calls[1][0], ["du", "-sxb", "--", disk.HOME + "/.npm"])
+        calls[1][1](True, f"20\t{disk.HOME}/.npm\n")
+        self.assertEqual(view.suspects["~/.npm"], (20, "", "npm cache clean --force"))
+        self.assertFalse(view.pending)
+
+    @patch.object(disk.Disk, "io", return_value=None)
+    @patch.object(disk.Disk, "filesystems", return_value=[("/", 1000, 900, 100)])
+    def test_root_broom_opens_a_terminal(self, *_):
+        quit_calls, launched = [], []
+        view = disk.Disk(types.SimpleNamespace(quit=lambda: quit_calls.append(1)))
+        view.scanned = True
+        view.suspects = {"System journal": (500, "", "")}
+        with patch.object(disk, "launch", side_effect=launched.append), \
+                patch.object(disk, "run_async", side_effect=AssertionError):
+            self.brooms(self.rows(view)["System journal"])[0].callback()
+        self.assertEqual(launched, [["dwm-sensible-terminal", "-e", disk.CLEAN_SCRIPT, "journal"]])
         self.assertEqual(quit_calls, [1])
         self.assertTrue(os.access(disk.CLEAN_SCRIPT, os.X_OK))
 
 
 class CleanScriptTests(unittest.TestCase):
-    def test_runs_each_step_with_stub_tools(self):
+    def run_script(self, *steps):
+        """The tools clean-disk ran for steps, and the cargo files left."""
         with tempfile.TemporaryDirectory() as tmp:
             bin_dir, home, log = Path(tmp, "bin"), Path(tmp, "home"), Path(tmp, "log")
             bin_dir.mkdir()
-            for tool in ("docker", "podman", "npm", "gio", "paccache", "journalctl", "sudo", "df"):
+            for tool in ("docker", "podman", "npm", "gio", "paccache", "journalctl"):
                 stub = bin_dir / tool
-                body = 'shift; "$@"' if tool == "sudo" else f'echo "{tool} $*" >> "$LOG"'
-                if tool == "df":
-                    body = "echo Avail; echo 1G"
-                stub.write_text(f"#!/bin/sh\n{body}\n")
+                stub.write_text(f'#!/bin/sh\necho "{tool} $*" >> "$LOG"\n')
                 stub.chmod(0o755)
-            (bin_dir / "sudo").write_text('#!/bin/sh\n[ "$1" = -v ] && exit 0\n"$@"\n')
+            (bin_dir / "sudo").write_text('#!/bin/sh\n"$@"\n')
+            (bin_dir / "sudo").chmod(0o755)
             for d in ("registry/cache/x", "registry/src/x", "git/checkouts/x", "bin"):
                 (home / ".cargo" / d).mkdir(parents=True)
             env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(home), "LOG": str(log)}
-            subprocess.run([disk.CLEAN_SCRIPT], env=env, stdin=subprocess.DEVNULL,
-                           capture_output=True, check=True, timeout=30)
-            self.assertEqual(log.read_text().splitlines(), [
-                "docker builder prune -f", "docker image prune -f", "podman image prune -f",
-                "npm cache clean --force", "gio trash --empty", "paccache -rk1", "paccache -ruk0",
-                "journalctl --vacuum-size=200M"])
-            self.assertEqual(sorted(p.name for p in (home / ".cargo").rglob("*")),
-                             ["bin", "git", "registry"])
+            proc = subprocess.run([disk.CLEAN_SCRIPT, *steps], env=env, stdin=subprocess.DEVNULL,
+                                  capture_output=True, timeout=30)
+            ran = log.read_text().splitlines() if log.exists() else []
+            return proc.returncode, ran, sorted(p.name for p in (home / ".cargo").rglob("*"))
+
+    def test_runs_only_the_named_steps(self):
+        code, ran, cargo = self.run_script("npm", "journal")
+        self.assertEqual((code, ran), (0, ["npm cache clean --force", "journalctl --vacuum-size=200M"]))
+        self.assertIn("cache", cargo)
+        code, ran, cargo = self.run_script("cargo")
+        self.assertEqual((code, ran, cargo), (0, [], ["bin", "git", "registry"]))
+
+    def test_every_suspect_step_runs(self):
+        steps = sorted({s for s, _ in disk.STEPS.values()})
+        code, ran, _ = self.run_script(*steps)
+        self.assertEqual(code, 0)
+        self.assertEqual(sorted(ran), sorted([
+            "docker builder prune -f", "docker image prune -f", "podman image prune -f",
+            "npm cache clean --force", "gio trash --empty", "paccache -rk1", "paccache -ruk0",
+            "journalctl --vacuum-size=200M"]))
+
+    def test_no_step_prints_usage(self):
+        code, ran, _ = self.run_script()
+        self.assertEqual((code, ran), (2, []))
 
 
 if __name__ == "__main__":
