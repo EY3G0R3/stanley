@@ -13,11 +13,11 @@ from unittest.mock import patch
 
 class Widget:
     def __init__(self, text="", callback=None):
-        self.text, self.callback, self.children = text, callback, []
+        self.text, self.callback, self.children, self.props = text, callback, [], {}
 
     def __getattr__(self, name):
         if name.startswith("set_"):
-            return lambda *_: None
+            return lambda *args: self.props.__setitem__(name, args)
         raise AttributeError(name)
 
     def append(self, child):
@@ -146,6 +146,13 @@ class PopupTests(unittest.TestCase):
         view = disk.Disk(types.SimpleNamespace(quit=lambda: None))
         view.build_foot()
         self.assertEqual([w.text for w in view.foot.children], ["Disks…", "Investigate"])
+
+    def test_card_keeps_its_width(self):
+        view = disk.Disk(types.SimpleNamespace(quit=lambda: None))
+        # The body reserves room from the first draw; the I/O line is cut short.
+        self.assertEqual(view.body.props["set_size_request"], (disk.MIN_WIDTH, -1))
+        self.assertEqual(view.sub.props["set_max_width_chars"], (1,))
+        self.assertIn("set_ellipsize", view.sub.props)
 
     def rows(self, view):
         """{name: right-hand widget} for each suspect row."""

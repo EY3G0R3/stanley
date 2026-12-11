@@ -46,6 +46,9 @@ STEPS = {
 }
 ROOT_STEPS = ("pacman", "journal")
 BROOM = "\U000f00e2"
+# Logical pixels the body reserves: fits a long name beside a reclaimable
+# note and its broom, so the card rarely grows after it opens.
+MIN_WIDTH = 440
 SNAPPER_DENIED = ("snapper does not let you read its snapshots. To show them and their size here, "
                   f"run once: sudo {ALLOW_SCRIPT}\n"
                   "It sets ALLOW_USERS in /etc/snapper/configs/root and turns on btrfs quotas.")
@@ -120,6 +123,13 @@ class Disk(Gauge):
         self.pending = set()
         self.cleaning = set()
         self.scanned = False
+        # The card keeps its width while rows fill in and the I/O rates
+        # change: the sub line is cut short instead of widening it, and
+        # the body reserves room for typical rows from the first draw.
+        self.sub.set_ellipsize(3)  # Pango.EllipsizeMode.END
+        self.sub.set_width_chars(1)
+        self.sub.set_max_width_chars(1)
+        self.body.set_size_request(MIN_WIDTH, -1)
 
     def build_foot(self):
         self.foot_button("Disks…", ["gnome-disks"])
@@ -226,7 +236,7 @@ class Disk(Gauge):
     def broom(self, name):
         b = button(BROOM, lambda: None, "btn small")
         b.set_tooltip_text(STEPS[name][1])
-        confirm(b, lambda: self.clean(name), "Clean?")
+        confirm(b, lambda: self.clean(name), BROOM + "?")  # short: the row must not widen
         return b
 
     def investigate(self):
