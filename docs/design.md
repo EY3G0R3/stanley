@@ -147,7 +147,12 @@ also the KVM between two machines: switch to HDMI, USB-C or DisplayPort, or
 suspend this machine and switch. It runs `~/bin/switch-display-to-INPUT` and
 `~/bin/switch-display-and-sleep INPUT` (yadm), which hold the monitor's DDC
 values and check the switch before sleeping; command-center (Win+Space) offers
-the same six. Inputs listed in `$XDG_CONFIG_HOME/stanley/kvm-unplugged` (one
+the same six. Each tile shows the selected connection to the monitor, with
+the USB-C laptop on the right and the HDMI or DisplayPort computer on the
+left. Suspend tiles mark the local computer with a Z. The popup uses the
+local SMBIOS chassis type to identify laptops and defaults to the desktop
+side when the type is unknown. Inputs listed in
+`$XDG_CONFIG_HOME/stanley/kvm-unplugged` (one
 of `hdmi`, `usbc`, `displayport` per line) are grayed out: DDC cannot see a
 cable on an input the monitor is not showing. The popup reads the monitor's
 current input over DDC (`ddcutil getvcp 60`, about a second, so it lands
