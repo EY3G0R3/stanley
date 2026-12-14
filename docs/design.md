@@ -142,22 +142,16 @@ drawing, the `Panel` base, the `Tab` outline, `place()`) and one module per
 popup: `network`, `bluetooth`, `audio`, `power`, `tmp`, `agents`, `cpu`,
 `memory`, `disk` (all three on `gauge.py`), `messages`, `record`, `kvm`.
 
-The `kvm` popup hands the monitor to another input, for a display that is
-also the KVM between two machines: switch to HDMI, USB-C or DisplayPort, or
-suspend this machine and switch. It runs `~/bin/switch-display-to-INPUT` and
-`~/bin/switch-display-and-sleep INPUT` (yadm), which hold the monitor's DDC
-values and check the switch before sleeping; command-center (Win+Space) offers
-the same six. Each tile shows the selected connection to the monitor, with
-the USB-C laptop on the right and the HDMI or DisplayPort computer on the
-left. Suspend tiles mark the local computer with a Z. The popup uses the
-local SMBIOS chassis type to identify laptops and defaults to the desktop
-side when the type is unknown. Inputs listed in
-`$XDG_CONFIG_HOME/stanley/kvm-unplugged` (one
-of `hdmi`, `usbc`, `displayport` per line) are grayed out: DDC cannot see a
-cable on an input the monitor is not showing. The popup reads the monitor's
-current input over DDC (`ddcutil getvcp 60`, about a second, so it lands
-after the tiles) and highlights that tile under SWITCH; the values to match
-come from the `0x..` in each `switch-display-to-INPUT` script. The machine on
+The `kvm` popup shows two destinations for the shared monitor and keyboard:
+Fractal (desktop, HDMI) and Silence (laptop, USB-C). A second set of tiles
+switches to the same destinations and then suspends this machine. The popup
+runs `~/bin/switch-display-to-INPUT` and `~/bin/switch-display-and-sleep INPUT`
+(yadm). The scripts hold the monitor's DDC values and check the switch before
+sleeping. Command-center (Win+Space) also offers DisplayPort.
+Inputs listed in `$XDG_CONFIG_HOME/stanley/kvm-unplugged` are grayed out.
+The popup reads the current input over DDC (`ddcutil getvcp 60`) and highlights
+its tile under SWITCH after the query returns. It matches the `0x..` value in
+each destination's `switch-display-to-INPUT` script. The machine on
 the receiving end must wake its own screens: a locked host with its outputs
 off sends no picture, and the monitor then keeps its USB hub, and so the
 shared keyboard, away from it. On a dwl host
