@@ -2,7 +2,6 @@
 
 import os
 import time
-from datetime import datetime
 
 from gi.repository import Gtk
 
@@ -22,46 +21,18 @@ class Agents(Panel):
     WEEK = 7 * 86400
     MIN_FORECAST_SECONDS = 15 * 60
 
-    COMMON = (
-        "From the user, via the stanley Agents popup: where did my {name} tokens go? "
-        "Look at usage since {since}, the start of the current weekly quota window "
-        "(now at {percent}%). {data} Break it down per Dwight task (dwight task list, "
-        "then dwight task usage -t ID --since ...) and per session, including "
-        "sessions that belong to no task. Show the top consumers in a short ranked "
-        "table with tokens, share of the total, model, and what the work was. "
-        "Compare with the previous window, {previous} to {since}: total tokens, and "
-        "what grew or shrank. Then name what drove the cost, ranked by measured "
-        "tokens, with the number behind each driver and roughly what fixing it would "
-        "save. Give a tip only where the data shows a real lever; if nothing stands "
-        "out, say so and skip the tips. Read only; change nothing.")
-    DATA = {
-        "claude": "Claude Code transcripts are ~/.claude/projects/<cwd>/<session>.jsonl; "
-                  "each assistant message carries usage (input, output, cache_read and "
-                  "cache_creation input tokens) and the model. Count subagent sidechains "
-                  "too.",
-        "codex": "Codex rollouts are ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl; "
-                 "token_count events carry cumulative total_token_usage (input, "
-                 "cached_input, output, reasoning_output), so take the last one per "
-                 "session.",
-    }
-
     def __init__(self, app):
         super().__init__(app)
         self.fetched = False
 
-    def investigate(self, agent, name, percent, reset):
-        """Open a tab with a fresh agent of the same kind, asked where its tokens went."""
-        start = reset - self.WEEK if reset > time.time() else time.time() - self.WEEK
-        since, previous = (datetime.fromtimestamp(t).astimezone().isoformat(timespec="seconds")
-                           for t in (start, start - self.WEEK))
-        prompt = self.COMMON.format(name=name, since=since, previous=previous, percent=percent,
-                                    data=self.DATA[agent])
+    def investigate(self, agent):
+        """Open a tab with a fresh agent of the same kind for Dwight's weekly
+        token review, the same review its weekly order opens."""
         # Without a socket, Dwight opens the tab in the main Sprinkles window
         # (unix:@dwight-main), starting it if needed. Drop any inherited kitty
         # target so the tab cannot land elsewhere.
         launch(["env", "-u", "KITTY_LISTEN_ON", "-u", "KITTY_WINDOW_ID",
-                "dwight", "project", "open", os.path.expanduser("~"), "--new",
-                "--agent", agent, "--prompt", prompt])
+                "dwight", "usage", "review", "--agent", agent])
         self.app.quit()
 
     def default(self):
@@ -143,8 +114,7 @@ class Agents(Panel):
             color = C["bad"] if frac >= .9 else C["warn"] if over else C["ok"]
             box = vbox(6)
             # A small magnifier: a text button drew more attention than the number.
-            investigate = button("\U000f0349", lambda a=agent, n=name, p=percent, r=reset:
-                                 self.investigate(a, n, p, r), css="ic")
+            investigate = button("\U000f0349", lambda a=agent: self.investigate(a), css="ic")
             investigate.set_valign(Gtk.Align.CENTER)
             # The default wears an accent pill, apart from the red and green
             # of the quota; the other offers to take its place.
