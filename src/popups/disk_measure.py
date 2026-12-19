@@ -127,7 +127,13 @@ def measure_engine(name, cmd, tip):
     if not ok:
         return None, "unavailable" if ok is False else "timed out", out.strip().splitlines()[-1][:120] if out.strip() else tip
     size, free = parse_engine(out)
-    return size, f"{human(free)} reclaimable of {human(size)}" if free else "", tip
+    return size, reclaimable(free, size) if free else "", tip
+
+
+def reclaimable(free, size):
+    """'247 of 390 GiB reclaimable': short, so the row keeps room for its name."""
+    (f, fu), (s, su) = human(free).split(" "), human(size).split(" ")
+    return f"{f} of {s} {su} reclaimable" if fu == su else f"{human(free)} of {human(size)} reclaimable"
 
 
 def btrfs_sysfs(mount="/"):

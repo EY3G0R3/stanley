@@ -109,7 +109,7 @@ class MeasureTests(unittest.TestCase):
                                 "du": lambda _: (True, f"300\t{cache}\n0\t{pkg}\n")},
                                ["Docker", "~/.cache", "Pacman package cache"], (cache, pkg))
         self.assertEqual(data["suspects"]["~/.cache"], [300, "", measure.FOLDERS[1][2]])
-        self.assertEqual(data["suspects"]["Docker"][1], "9.0 GiB reclaimable of 15.6 GiB")
+        self.assertEqual(data["suspects"]["Docker"][1], "9.0 of 15.6 GiB reclaimable")
         self.assertEqual(data["pending"], {})
         self.assertGreater(data["time"], 0)
 
