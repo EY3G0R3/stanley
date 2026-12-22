@@ -16,6 +16,8 @@ class Bluetooth(Panel):
     def __init__(self, app):
         super().__init__(app)
         self.pending = set()
+        # The power state asked for while bluetoothctl runs; a redraw keeps it.
+        self.wanted = None
         self.switch = Gtk.Switch(valign=Gtk.Align.CENTER)
         self.switch_handler = self.switch.connect("state-set", self.set_power)
         self.extra.append(self.switch)
@@ -27,7 +29,12 @@ class Bluetooth(Panel):
             ["dwm-sensible-terminal", "-e", "bluetoothctl"]))
 
     def set_power(self, _sw, on):
-        run_async(["bluetoothctl", "power", "on" if on else "off"], lambda *_: self.refresh())
+        self.wanted = on
+
+        def done(*_):
+            self.wanted = None
+            self.refresh()
+        run_async(["bluetoothctl", "power", "on" if on else "off"], done)
         return False
 
     def refresh(self):
@@ -38,8 +45,9 @@ class Bluetooth(Panel):
             self.switch.set_visible(False)
             return
         powered = "Powered: yes" in show
-        with self.switch.handler_block(self.switch_handler):
-            self.switch.set_active(powered)
+        if self.wanted is None:
+            with self.switch.handler_block(self.switch_handler):
+                self.switch.set_active(powered)
         if not powered:
             self.sub.set_text("Off")
             return

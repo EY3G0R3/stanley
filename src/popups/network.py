@@ -15,6 +15,8 @@ class Network(Panel):
         super().__init__(app)
         self.password_for = None
         self.pending = None
+        # The Wi-Fi radio state asked for while nmcli runs; a redraw keeps it.
+        self.radio_wanted = None
 
     def build_foot(self):
         self.spacer()
@@ -57,7 +59,8 @@ class Network(Panel):
         if not wifi:
             return
         enabled = run(["nmcli", "radio", "wifi"]).strip() == "enabled"
-        sw = Gtk.Switch(active=enabled, valign=Gtk.Align.CENTER)
+        sw = Gtk.Switch(active=enabled if self.radio_wanted is None else self.radio_wanted,
+                        valign=Gtk.Align.CENTER)
         sw.connect("state-set", lambda _s, on: self.set_radio(on))
         self.body.append(hbox(label("WI-FI", "sect", expand=True), sw))
         if not enabled:
@@ -91,8 +94,14 @@ class Network(Panel):
             self.body.append(label("No networks found", "sub"))
 
     def set_radio(self, on):
+        self.radio_wanted = on
+
+        def settled():
+            self.radio_wanted = None
+            self.refresh()
+            return False
         run_async(["nmcli", "radio", "wifi", "on" if on else "off"],
-                  lambda *_: GLib.timeout_add(1500, lambda: (self.refresh(), False)[1]))
+                  lambda *_: GLib.timeout_add(1500, settled))
         return False
 
     def pick(self, dev, ssid, inuse, sec, saved):

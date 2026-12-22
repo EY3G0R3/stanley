@@ -24,6 +24,8 @@ class Messages(Panel):
     def __init__(self, app):
         super().__init__(app)
         self.switch = Gtk.Switch(valign=Gtk.Align.CENTER)
+        # The state asked for while systemctl runs; a redraw keeps it.
+        self.wanted = None
         self.switch_handler = self.switch.connect("state-set", self.set_on)
         self.extra.append(self.switch)
 
@@ -55,8 +57,12 @@ class Messages(Panel):
                 and any("messages list --follow" in c for c in cmds))
 
     def set_on(self, _sw, on):
-        run_async(["systemctl", "--user", "enable" if on else "disable", "--now", self.UNIT],
-                  lambda *_: self.refresh())
+        self.wanted = on
+
+        def done(*_):
+            self.wanted = None
+            self.refresh()
+        run_async(["systemctl", "--user", "enable" if on else "disable", "--now", self.UNIT], done)
         return False
 
     def set_checker(self, name):
@@ -69,9 +75,10 @@ class Messages(Panel):
 
     def refresh(self):
         on = run(["systemctl", "--user", "is-active", self.UNIT]).strip() == "active"
-        self.switch.handler_block(self.switch_handler)
-        self.switch.set_active(on)
-        self.switch.handler_unblock(self.switch_handler)
+        if self.wanted is None:
+            self.switch.handler_block(self.switch_handler)
+            self.switch.set_active(on)
+            self.switch.handler_unblock(self.switch_handler)
         current = self.checker()
         fixes = []
         for line in run(["journalctl", "--user", "-u", self.UNIT, "-o", "short-iso",
