@@ -113,6 +113,29 @@ class MeasureTests(unittest.TestCase):
         self.assertEqual(data["pending"], {})
         self.assertGreater(data["time"], 0)
 
+    def test_pacman_note_says_what_paccache_frees(self):
+        pkg = "/var/cache/pacman/pkg"
+        du = lambda _: (True, f"{6 << 30}\t{pkg}\n")
+        saved = {"-dk1": "==> finished dry run: 3 candidates (disk space saved: 512.00 MiB)\n",
+                 "-duk0": "==> no candidate packages found for pruning\n"}
+        data, argvs = self.measure({"du": du, "paccache": lambda a: (True, saved[a[1]])},
+                                   [measure.PACMAN], (pkg,))
+        self.assertEqual(data["suspects"][measure.PACMAN][:2], [6 << 30, "512 MiB of 6.0 GiB reclaimable"])
+        self.assertIn(["paccache", "-dk1"], argvs)
+        # paccache keeps the newest packages: a full cache can have nothing to clean.
+        none = lambda _: (True, "==> no candidate packages found for pruning\n")
+        data, _ = self.measure({"du": du, "paccache": none}, [measure.PACMAN], (pkg,))
+        self.assertEqual(data["suspects"][measure.PACMAN][1], measure.NOTHING)
+        # Without paccache, or with output it cannot read, the row keeps no note.
+        data, _ = self.measure({"du": du}, [measure.PACMAN], (pkg,))
+        self.assertEqual(data["suspects"][measure.PACMAN][1], "")
+        data, _ = self.measure({"du": du, "paccache": lambda _: (True, "odd")}, [measure.PACMAN], (pkg,))
+        self.assertEqual(data["suspects"][measure.PACMAN][1], "")
+
+    def test_parse_paccache(self):
+        self.assertEqual(measure.parse_paccache("disk space saved: 5.76 GiB)"), int(5.76 * (1 << 30)))
+        self.assertEqual(measure.parse_paccache("disk space saved: 10 B)"), 10)
+
     def test_snapshot_sizes_come_from_btrfs_quotas(self):
         sizes = {1: 100, 2: 50}
         with patch.object(measure, "btrfs_sysfs", return_value="/sys/fs/btrfs/x"), \
@@ -249,6 +272,11 @@ class PopupTests(unittest.TestCase):
             self.assertEqual(len(self.brooms(rows[name])), 1, name)
         self.assertEqual(rows["Snapshots"].children, [])
         self.assertNotIn("Trash", rows)  # empty rows are dropped
+
+    def test_no_broom_when_nothing_to_clean(self):
+        view = self.view({"Pacman package cache": [700, disk.disk_measure.NOTHING, ""]})
+        rows, _ = self.rows(view)
+        self.assertEqual(rows["Pacman package cache"].text, "nothing to clean · 700B")
 
     def test_user_broom_cleans_detached(self):
         launched = []

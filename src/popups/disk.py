@@ -235,7 +235,7 @@ class Disk(Gauge):
             if self.pending.get(name) == "cleaning":
                 continue
             meta = " · ".join(x for x in (note, self.size_text(size, note)) if x)
-            right = hbox(label(meta, "meta"), self.broom(name), spacing=8) if size and name in STEPS else meta
+            right = hbox(label(meta, "meta"), self.broom(name), spacing=8) if size and name in STEPS and note != disk_measure.NOTHING else meta
             line = row(None, name, right)
             line.set_tooltip_text(tip)
             box.append(line)

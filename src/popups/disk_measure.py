@@ -25,10 +25,13 @@ SCRIPTS = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.r
 ALLOW_SCRIPT = os.path.join(SCRIPTS, "allow-snapshot-sizes").replace(HOME, "~", 1)
 CLEAN_SCRIPT = os.path.join(SCRIPTS, "clean-disk")
 
+# The note of a suspect whose broom would free nothing; the popup drops its broom.
+NOTHING = "nothing to clean"
+PACMAN = "Pacman package cache"
 # Folders that tend to grow, sized with du. A full du of the home folder takes
 # tens of seconds; these take seconds.
 FOLDERS = (
-    ("Pacman package cache", ("/var/cache/pacman/pkg",), "paccache -rk1 (needs sudo)"),
+    (PACMAN, ("/var/cache/pacman/pkg",), "paccache -rk1 (needs sudo)"),
     ("~/.cache", (HOME + "/.cache",), "Per-app caches; yay keeps AUR builds in ~/.cache/yay"),
     ("Cargo and rustup", (HOME + "/.cargo", HOME + "/.rustup"),
      "cargo cache --autoclean; rustup toolchain list, then remove old ones"),
@@ -88,6 +91,17 @@ def parse_du(out):
     return sizes
 
 
+def parse_paccache(out):
+    """Bytes a `paccache -d` dry run would free: 0 when it finds nothing,
+    None when its output is not understood."""
+    if "no candidate packages" in out:
+        return 0
+    m = re.search(r"disk space saved: ([\d.]+) ([KMGT]?)i?B", out)
+    if not m:
+        return None
+    return int(float(m.group(1)) * 1024 ** ("", "K", "M", "G", "T").index(m.group(2)))
+
+
 def parse_snapper(out):
     """Snapshot numbers from `snapper --jsonout list`. Snapshot 0 is the live
     filesystem."""
@@ -127,7 +141,7 @@ def measure_engine(name, cmd, tip):
     if not ok:
         return None, "unavailable" if ok is False else "timed out", out.strip().splitlines()[-1][:120] if out.strip() else tip
     size, free = parse_engine(out)
-    return size, reclaimable(free, size) if free else "", tip
+    return size, reclaimable(free, size) if free else NOTHING if size else "", tip
 
 
 def reclaimable(free, size):
@@ -189,7 +203,29 @@ def measure_folders(names):
     chosen = [(n, [p for p in ps if os.path.isdir(p)], tip) for n, ps, tip in FOLDERS if n in names]
     paths = [p for _n, ps, _t in chosen for p in ps]
     sizes = parse_du(run(["du", "-sxb", "--"] + paths)[1]) if paths else {}
-    return {n: (sum(sizes.get(p, 0) for p in ps), "", tip) for n, ps, tip in chosen}
+    out = {n: (sum(sizes.get(p, 0) for p in ps), "", tip) for n, ps, tip in chosen}
+    if out.get(PACMAN, (0,))[0]:
+        size, _note, tip = out[PACMAN]
+        free = pacman_reclaimable()
+        if free is not None:
+            out[PACMAN] = (size, reclaimable(free, size) if free else NOTHING, tip)
+    return out
+
+
+def pacman_reclaimable():
+    """Bytes clean-disk's pacman step would free, from the same paccache
+    calls as dry runs, which need no sudo. paccache keeps the newest copy of
+    each installed package, often most of the cache. None if unknown."""
+    if not which("paccache"):
+        return None
+    total = 0
+    for flags in ("-dk1", "-duk0"):
+        ok, out = run(["paccache", flags], 60)
+        free = parse_paccache(out) if ok else None
+        if free is None:
+            return None
+        total += free
+    return total
 
 
 def suspects():
