@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 
 import cairo
 import gi
@@ -353,8 +354,34 @@ class Panel:
             card.append(self.foot)
         self.refresh()
         if self.refresh_ms:
-            GLib.timeout_add(self.refresh_ms, lambda: (self.refresh(), True)[1])
+            # Note presses so a timer redraw does not replace the widget
+            # under a click: GTK drops a click whose button leaves the tree.
+            presses = Gtk.EventControllerLegacy(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+            presses.connect("event", self.noted_press)
+            card.add_controller(presses)
+            GLib.timeout_add(self.refresh_ms, self.tick)
         return card
+
+    # A press held longer than this no longer stops redraws, so a release
+    # GTK never delivers cannot freeze the popup.
+    HOLD_SECONDS = 2
+
+    pressed_at = None
+
+    def noted_press(self, _controller, event):
+        kind = event.get_event_type()
+        if kind in (Gdk.EventType.BUTTON_PRESS, Gdk.EventType.TOUCH_BEGIN):
+            self.pressed_at = time.monotonic()
+        elif kind in (Gdk.EventType.BUTTON_RELEASE, Gdk.EventType.TOUCH_END, Gdk.EventType.TOUCH_CANCEL):
+            self.pressed_at = None
+        return False
+
+    def tick(self):
+        """The refresh timer: skip a redraw while a click is in progress."""
+        held = self.pressed_at is not None and time.monotonic() - self.pressed_at < self.HOLD_SECONDS
+        if not held:
+            self.refresh()
+        return True
 
     def foot_button(self, text, cmd):
         b = button(text, lambda: (launch(cmd), self.app.quit()))
