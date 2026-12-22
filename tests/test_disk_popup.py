@@ -16,7 +16,7 @@ class Widget:
         self.text, self.callback, self.children, self.props = text, callback, [], {}
 
     def __getattr__(self, name):
-        if name.startswith("set_"):
+        if name.startswith(("set_", "add_")):
             return lambda *args: self.props.__setitem__(name, args)
         raise AttributeError(name)
 
@@ -148,6 +148,17 @@ class MeasureTests(unittest.TestCase):
         self.assertEqual(argvs, [["du", "-sxb", "--", npm]])
         self.assertEqual((data["suspects"]["~/.npm"][0], data["suspects"]["~/.cache"][0]), (2, 7))
 
+    def test_clean_stays_cleaning_while_it_measures(self):
+        with patch.object(measure, "update"), patch.object(measure.subprocess, "run"), \
+                patch.object(measure, "measure") as measured:
+            measure.main(["--clean", "npm", "~/.npm"])
+        measured.assert_called_once_with(["~/.npm"], state="cleaning")
+        with patch.object(measure, "jobs", return_value=[
+                lambda: (self.assertEqual(measure.load(self.path)["pending"]["Trash"][0], "cleaning"),
+                         {"Trash": (0, "", "")})[1]]):
+            measure.measure(["Trash"], self.path, state="cleaning")
+        self.assertEqual(measure.load(self.path)["pending"], {})
+
     def test_pending_of_a_dead_run_is_dropped(self):
         with open(self.path, "w") as f:
             json.dump({"time": 1, "suspects": {}, "pending": {"Trash": ["measuring", 2 ** 22 + 1],
@@ -176,7 +187,12 @@ class PopupTests(unittest.TestCase):
                 if isinstance(r, Widget)}, header
 
     def brooms(self, right):
-        return [w for w in right.children if w.text == disk.BROOM]
+        return [w for w in right.children if w.text.startswith(disk.BROOM)]
+
+    def sweep(self, view, name):
+        """Click the row's broom, redraw as the timer does, and click it again."""
+        self.brooms(self.rows(view)[0][name])[0].callback()
+        self.brooms(self.rows(view)[0][name])[0].callback()
 
     def test_open_starts_a_detached_run(self):
         launched = []
@@ -237,22 +253,53 @@ class PopupTests(unittest.TestCase):
     def test_user_broom_cleans_detached(self):
         launched = []
         view = self.view({"~/.npm": [500, "", "tip"]})
-        rows, _ = self.rows(view)
         with patch.object(disk, "launch", side_effect=launched.append), \
                 patch.object(disk.Disk, "filesystems", return_value=[("/", 1000, 900, 100)]), \
                 patch.object(disk.Disk, "io", return_value=None):
-            self.brooms(rows["~/.npm"])[0].callback()
+            self.sweep(view, "~/.npm")
         self.assertEqual(launched, [[sys.executable, disk.MEASURE, "--clean", "npm", "~/.npm"]])
         # The row says so at once, before the run writes its state to the file.
         row = [r for r in view.body.children[-1].children if isinstance(r, Widget)][0]
         self.assertEqual([w.text for w in row.children], ["~/.npm", "cleaning…"])
 
+    def test_broom_stays_armed_across_redraws(self):
+        launched = []
+        view = self.view({"~/.npm": [500, "", ""]})
+        broom = lambda: self.brooms(self.rows(view)[0]["~/.npm"])[0]
+        with patch.object(disk, "launch", side_effect=launched.append), \
+                patch.object(disk.Disk, "filesystems", return_value=[("/", 1000, 900, 100)]), \
+                patch.object(disk.Disk, "io", return_value=None):
+            broom().callback()
+            # The timer redraws the rows; the new broom is still armed.
+            self.assertEqual(broom().text, disk.BROOM + "?")
+            self.assertIn("add_css_class", broom().props)
+            self.assertEqual(launched, [])
+            # Past its deadline it disarms, and a click arms it again.
+            view.armed["~/.npm"] = disk.time.monotonic() - 1
+            self.assertEqual(broom().text, disk.BROOM)
+            broom().callback()
+            self.assertEqual(launched, [])
+            broom().callback()
+        self.assertEqual(len(launched), 1)
+
+    def test_row_says_cleaning_until_the_run_writes_it(self):
+        view = self.view({"~/.npm": [500, "", ""]})
+        with patch.object(disk, "launch"), \
+                patch.object(disk.Disk, "filesystems", return_value=[("/", 1000, 900, 100)]), \
+                patch.object(disk.Disk, "io", return_value=None):
+            self.sweep(view, "~/.npm")
+        # The file has no pending state yet: the redraw still says cleaning.
+        rows, _ = self.rows(view)
+        self.assertEqual(rows["~/.npm"].text, "cleaning…")
+        view.launched["~/.npm"] -= disk.LAUNCH_SECONDS + 1
+        rows, _ = self.rows(view)
+        self.assertEqual(len(self.brooms(rows["~/.npm"])), 1)
+
     def test_root_broom_opens_a_terminal(self):
         quit_calls, launched = [], []
         view = self.view({"Core dumps": [500, "", ""]}, quit=lambda: quit_calls.append(1))
-        rows, _ = self.rows(view)
         with patch.object(disk, "launch", side_effect=launched.append):
-            self.brooms(rows["Core dumps"])[0].callback()
+            self.sweep(view, "Core dumps")
         self.assertEqual(launched, [["dwm-sensible-terminal", "-e", sys.executable, disk.MEASURE,
                                      "--clean", "coredumps", "Core dumps"]])
         self.assertEqual(quit_calls, [1])

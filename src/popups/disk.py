@@ -4,7 +4,7 @@ import os
 import sys
 import time
 
-from common import button, clear, confirm, hbox, human, label, launch, row, vbox
+from common import button, clear, hbox, human, label, launch, row, vbox
 from gauge import Gauge, severity
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -30,6 +30,11 @@ BROOM = "\U000f00e2"
 # Logical pixels the body reserves: fits a long name beside a reclaimable
 # note and its broom, so the card rarely grows after it opens.
 MIN_WIDTH = 440
+# A broom stays armed this long after its first click, as common.confirm does.
+ARM_SECONDS = 3
+# How long a row says "cleaning…" on its own after a broom starts a run,
+# until the run writes that state to the file.
+LAUNCH_SECONDS = 3
 
 
 def ago(seconds):
@@ -62,6 +67,10 @@ class Disk(Gauge):
         # From disk_measure's file, read again on each refresh:
         # {name: (bytes or None, note, tooltip)} and {name: "measuring" or "cleaning"}.
         self.suspects, self.pending, self.measured = {}, {}, 0
+        # {name: monotonic time}: when an armed broom disarms, and when a
+        # broom started its run. They live here, not in the buttons:
+        # refresh draws new buttons every refresh_ms.
+        self.armed, self.launched = {}, {}
         self.scanned = False
         # The card keeps its width while rows fill in and the I/O rates
         # change: the sub line is cut short instead of widening it, and
@@ -90,6 +99,12 @@ class Disk(Gauge):
         self.suspects = {n: tuple(v) for n, v in data["suspects"].items()}
         self.pending = {n: v[0] for n, v in data["pending"].items()}
         self.measured = data["time"]
+        now = time.monotonic()
+        for name, started in list(self.launched.items()):
+            if name in self.pending or now - started > LAUNCH_SECONDS:
+                del self.launched[name]
+            else:
+                self.pending[name] = "cleaning"
 
     def summary(self):
         """The measured suspects as one sentence for the agent's prompt."""
@@ -118,14 +133,26 @@ class Disk(Gauge):
             self.app.quit()
             return
         launch([sys.executable, MEASURE, "--clean", step, name])
+        self.launched[name] = time.monotonic()
         self.pending[name] = "cleaning"
         self.refresh(load=False)
 
     def broom(self, name):
-        b = button(BROOM, lambda: None, "btn small icon")
+        armed = self.armed.get(name, 0) > time.monotonic()
+        # "?" is short: the row must not widen.
+        b = button(BROOM + "?" if armed else BROOM, lambda: self.sweep(name), "btn small icon")
+        if armed:
+            b.add_css_class("armed")
         b.set_tooltip_text(STEPS[name][1])
-        confirm(b, lambda: self.clean(name), BROOM + "?")  # short: the row must not widen
         return b
+
+    def sweep(self, name):
+        """The first click arms the broom; a second one within ARM_SECONDS cleans."""
+        if self.armed.pop(name, 0) > time.monotonic():
+            self.clean(name)
+            return
+        self.armed[name] = time.monotonic() + ARM_SECONDS
+        self.refresh(load=False)
 
     def investigate(self):
         fss = self.filesystems()

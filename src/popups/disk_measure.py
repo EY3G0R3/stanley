@@ -245,9 +245,10 @@ def update(results=(), pending=None, path=CACHE):
         os.replace(tmp, path)
 
 
-def measure(names, path=CACHE):
-    """Measure names in parallel; each result lands in the file as it comes."""
-    update(pending={n: "measuring" for n in names}, path=path)
+def measure(names, path=CACHE, state="measuring"):
+    """Measure names in parallel; each result lands in the file as it comes.
+    Until then each name is pending in state."""
+    update(pending={n: state for n in names}, path=path)
     threads = [threading.Thread(target=lambda f=f: update(f(), path=path)) for f in jobs(names)]
     for t in threads:
         t.start()
@@ -263,7 +264,8 @@ def main(args):
         update(pending={name: "cleaning"})
         # Not captured: in a terminal, sudo asks for the password here.
         subprocess.run([CLEAN_SCRIPT, step])
-        measure([name])
+        # Still "cleaning": the old size must not come back with its broom.
+        measure([name], state="cleaning")
         return
     if args:
         measure(args)
