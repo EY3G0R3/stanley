@@ -1,4 +1,5 @@
-"""Timer redraws keep a switch the user just moved until its command ends.
+"""Timer redraws keep a switch the user just moved until its command ends,
+and the reason a Bluetooth device did not connect.
 No display and no live commands."""
 import importlib.util
 from pathlib import Path
@@ -99,6 +100,30 @@ class SwitchTest(unittest.TestCase):
         self.assertTrue(p.switch.active)
         calls[-1][1](True, "")
         self.assertFalse(p.switch.active)
+
+    def test_bluetooth_shows_why_a_connect_failed_until_the_next_try(self):
+        answers = {"bluetoothctl show": "Controller x\nPowered: yes",
+                   "bluetoothctl devices": "Device AA:BB Headphones", "bluetoothctl info": "Connected: no"}
+        mod, calls = load("bluetooth", answers)
+        shown = []
+        mod.label = lambda text, *_: shown.append(text) or Widget()
+        p = mod.Bluetooth(None)
+
+        def notes():
+            shown.clear()
+            p.refresh()
+            return [t for t in shown if "forgot" in t or "Could not" in t]
+
+        p.toggle("AA:BB", False)
+        calls[-1][1](False, "Failed to connect: org.bluez.Error.Failed br-connection-key-missing\n")
+        self.assertIn("pair it again", notes()[0])
+        self.assertEqual(len(notes()), 1)  # a timer redraw keeps it
+        p.toggle("AA:BB", False)
+        self.assertEqual(notes(), [])
+        calls[-1][1](False, "Failed to connect: org.bluez.Error.Failed br-connection-page-timeout\n")
+        self.assertEqual(notes(), ["Could not connect: br-connection-page-timeout"])
+        answers["bluetoothctl info"] = "Connected: yes"  # it connected by itself
+        self.assertEqual(notes(), [])
 
     def test_network_radio_switch_keeps_the_new_state_until_nmcli_ends(self):
         answers = {"nmcli -t -f DEVICE,TYPE": "wlan0:wifi:disconnected:", "nmcli radio": "enabled"}
